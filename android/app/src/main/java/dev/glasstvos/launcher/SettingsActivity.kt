@@ -378,7 +378,7 @@ class SettingsActivity : Activity() {
                     saveConfig()
                     Toast.makeText(this, "Saved to ${configFile.absolutePath}", Toast.LENGTH_LONG).show()
                 }
-                addActionRow(R.drawable.ic_sync, "Version", "Glass TvOs v0.5.0 • Rust Core + Liquid Glass Android TV UI", "v0.5.0") {}
+                addActionRow(R.drawable.ic_sync, "Version", "Glass TvOs v1.0.0 • Rust Core + Liquid Glass Android TV UI", "v1.0.0") {}
             }
         }
     }

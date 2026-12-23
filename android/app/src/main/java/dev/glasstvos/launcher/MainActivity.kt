@@ -55,7 +55,7 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Glass TvOs v0.5.0 — tvOS-inspired Android TV launcher powered by Rust core (glass-tvos-core).
+ * Glass TvOs v1.0.0 — tvOS-inspired Android TV launcher powered by Rust core (glass-tvos-core).
  * Uses real Android TV Leanback banners, dominant-color squircle icon cards, concentric
  * Liquid Glass dock + App Drawer morphing to a wide pill nav bar, crisp vector icons,
  * tvOS-style Control Center tile grid, and a dedicated two-pane SettingsActivity.

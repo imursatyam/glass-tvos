@@ -1,4 +1,4 @@
-name: Build Glass TvOs APK
+name: Build Glass TvOs Release APK
 
 on:
   push:
@@ -12,7 +12,7 @@ permissions:
   contents: write
 
 jobs:
-  build-apk:
+  build-release:
     runs-on: ubuntu-latest
 
     steps:
@@ -61,45 +61,61 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Build Debug & Release APKs
+      - name: Build Release APK
         working-directory: android
-        run: gradle assembleDebug assembleRelease --no-daemon
+        run: gradle assembleRelease --no-daemon
 
       - name: Sign Release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           APKSIGNER="${ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner"
-          keytool -genkeypair -v \
-            -keystore glass-ci.keystore \
-            -alias glasstvos \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass glasstvos -keypass glasstvos \
-            -dname "CN=Glass TvOs,O=OpenSource,C=IN"
-          cp android/app/build/outputs/apk/debug/app-debug.apk GlassTvOs-debug.apk
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > glass-release.keystore
+            KS_PASS="$KEYSTORE_PASSWORD"
+            K_ALIAS="${KEY_ALIAS:-glasstvos}"
+            K_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+          else
+            keytool -genkeypair -v \
+              -keystore glass-release.keystore \
+              -alias glasstvos \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass glasstvos -keypass glasstvos \
+              -dname "CN=Glass TvOs,O=OpenSource,C=IN"
+            KS_PASS="glasstvos"
+            K_ALIAS="glasstvos"
+            K_PASS="glasstvos"
+          fi
           "$APKSIGNER" sign \
-            --ks glass-ci.keystore \
-            --ks-key-alias glasstvos \
-            --ks-pass pass:glasstvos \
-            --key-pass pass:glasstvos \
+            --ks glass-release.keystore \
+            --ks-key-alias "$K_ALIAS" \
+            --ks-pass "pass:$KS_PASS" \
+            --key-pass "pass:$K_PASS" \
             --out GlassTvOs-release-signed.apk \
             android/app/build/outputs/apk/release/app-release-unsigned.apk
+          "$APKSIGNER" verify --print-certs GlassTvOs-release-signed.apk
 
-      - name: Upload Glass TvOs APKs artifact
+      - name: Upload Glass TvOs Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GlassTvOs-apks
-          path: |
-            GlassTvOs-debug.apk
-            GlassTvOs-release-signed.apk
+          name: GlassTvOs-release-apk
+          path: GlassTvOs-release-signed.apk
           retention-days: 30
 
-      - name: Attach APKs to GitHub Release
-        if: github.event_name != 'pull_request'
+      - name: Publish Release APK to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ github.ref_type == 'tag' && github.ref_name || 'v0.5.0' }}"
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || 'v1.0.0' }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" GlassTvOs-debug.apk GlassTvOs-release-signed.apk --clobber
+            gh release upload "$TAG" GlassTvOs-release-signed.apk --clobber
           else
-            gh release create "$TAG" GlassTvOs-debug.apk GlassTvOs-release-signed.apk --title "Glass TvOs $TAG" --generate-notes
+            gh release create "$TAG" GlassTvOs-release-signed.apk \
+              --title "Glass TvOs $TAG" \
+              --latest \
+              --generate-notes
           fi
