@@ -1,0 +1,19 @@
+[package]
+name = "glass-tvos-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core state, focus navigation, theme engine, profiles, PIN locks, and fuzzy search for Glass TvOs Android TV launcher"
+license = "MIT"
+
+[lib]
+name = "glass_tvos_core"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+android = ["dep:jni"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+jni = { version = "0.21", optional = true }

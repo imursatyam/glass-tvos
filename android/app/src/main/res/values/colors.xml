@@ -1,0 +1,8 @@
+<resources>
+    <color name="obsidian_bg">#070A14</color>
+    <color name="glass_surface">#26FFFFFF</color>
+    <color name="glass_border">#5CFFFFFF</color>
+    <color name="accent_cyan">#38BDF8</color>
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#B8C4D8</color>
+</resources>
