@@ -1328,7 +1328,7 @@ impl GlassTvEngine {
         let strings = LocalizedStrings::for_lang(&self.settings.language);
 
         EngineSnapshot {
-            version: "0.4.0".to_string(),
+            version: "0.5.0".to_string(),
             theme: self.theme,
             theme_style,
             settings: self.settings.clone(),
