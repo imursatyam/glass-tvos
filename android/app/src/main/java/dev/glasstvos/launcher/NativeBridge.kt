@@ -15,7 +15,9 @@ object NativeBridge {
     external fun nativeHandleKey(handle: Long, keyName: String): String
     external fun nativeSearchJson(handle: Long, query: String): String
     external fun nativeCycleTheme(handle: Long)
+    external fun nativeApplySeasonalTheme(handle: Long, month: Int)
     external fun nativeCycleClockStyle(handle: Long)
+    external fun nativeCycleLanguage(handle: Long): String
     external fun nativeToggleSetting(handle: Long, key: String): Boolean
     external fun nativeSetNightDim(handle: Long, level: Float)
     external fun nativeSetAppDrawerOpen(handle: Long, open: Boolean)
@@ -28,6 +30,7 @@ object NativeBridge {
     external fun nativeSwitchProfile(handle: Long, profileId: String): Boolean
     external fun nativeVerifyPin(handle: Long, pin: String): Boolean
     external fun nativeExportConfigJson(handle: Long): String
+    external fun nativeExportThemeJson(handle: Long): String
     external fun nativeImportConfigJson(handle: Long, configJson: String): Boolean
     external fun nativePollRemoteCommand(handle: Long): String
     external fun nativeResetSafeMode(handle: Long)

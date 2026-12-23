@@ -2,8 +2,10 @@ package dev.glasstvos.launcher
 
 import android.app.ActivityManager
 import android.app.AlertDialog
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ResolveInfo
 import android.graphics.Color
 import android.graphics.RenderEffect
@@ -12,7 +14,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -64,9 +65,14 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var topBarClock: TextView
     private lateinit var profilePill: TextView
+    private lateinit var searchPill: TextView
+    private lateinit var appsPill: TextView
+    private lateinit var ccPill: TextView
+    private lateinit var settingsPill: TextView
     private lateinit var themeBadge: TextView
     private lateinit var glanceStrip: TextView
     private lateinit var perfHud: TextView
+    private lateinit var usbBanner: TextView
 
     private lateinit var heroClockContainer: LinearLayout
     private lateinit var heroDayView: TextView
@@ -94,21 +100,30 @@ class MainActivity : AppCompatActivity() {
     private var currentState: JSONObject = JSONObject()
     private val gridColumns = 4
     private val configFile: File by lazy { File(filesDir, "glass_tvos_config.json") }
+    private var backPressDownAt: Long = 0L
 
     private val accentPalette = listOf(
         "#38BDF8", "#818CF8", "#2DD4BF", "#34D399", "#F472B6", "#FB923C", "#60A5FA"
     )
 
+    private val usbEventReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val settings = currentState.optJSONObject("settings") ?: return
+            if (!settings.optBoolean("usb_prompt_enabled", true)) return
+            val path = intent?.getStringExtra("path") ?: "USB Drive"
+            usbBanner.text = "USB Connected ($path)  •  Tap to Open Files"
+            usbBanner.visibility = View.VISIBLE
+        }
+    }
+
     private val tickRunnable = object : Runnable {
         override fun run() {
             updateClockAndHud()
             if (nativeHandle != 0L) {
-                // Poll embedded Rust QR Web Remote commands.
                 val cmd = NativeBridge.nativePollRemoteCommand(nativeHandle)
                 if (cmd.isNotEmpty()) {
                     handleRemoteCommand(cmd)
                 }
-
                 val expired = NativeBridge.nativeTick(nativeHandle, 1L)
                 if (expired) {
                     Toast.makeText(
@@ -138,14 +153,32 @@ class MainActivity : AppCompatActivity() {
         buildUi()
         loadInstalledAppsIntoRust()
         restoreConfigFromDisk()
+
+        val settings = currentState.optJSONObject("settings") ?: JSONObject()
+        if (settings.optBoolean("seasonal_theme_auto", false) && nativeHandle != 0L) {
+            NativeBridge.nativeApplySeasonalTheme(nativeHandle, Calendar.getInstance().get(Calendar.MONTH) + 1)
+        }
+
         refreshStateFromRust()
         renderDock()
         renderDrawerGrid()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(
+                usbEventReceiver,
+                IntentFilter("dev.glasstvos.launcher.USB_EVENT"),
+                Context.RECEIVER_NOT_EXPORTED
+            )
+        } else {
+            registerReceiver(usbEventReceiver, IntentFilter("dev.glasstvos.launcher.USB_EVENT"))
+        }
+
         uiHandler.post(tickRunnable)
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        try { unregisterReceiver(usbEventReceiver) } catch (_: Exception) {}
         saveConfigToDisk()
         uiHandler.removeCallbacks(tickRunnable)
         if (nativeHandle != 0L) {
@@ -171,21 +204,9 @@ class MainActivity : AppCompatActivity() {
         tintHex: String = "#FFFFFF",
         strokeDp: Int = 1
     ): GradientDrawable {
-        val base = try {
-            Color.parseColor(tintHex)
-        } catch (_: Exception) {
-            Color.WHITE
-        }
-        val fill = Color.argb(
-            (fillAlpha.coerceIn(0f, 1f) * 255).toInt(),
-            Color.red(base),
-            Color.green(base),
-            Color.blue(base)
-        )
-        val border = Color.argb(
-            (borderAlpha.coerceIn(0f, 1f) * 255).toInt(),
-            255, 255, 255
-        )
+        val base = try { Color.parseColor(tintHex) } catch (_: Exception) { Color.WHITE }
+        val fill = Color.argb((fillAlpha.coerceIn(0f, 1f) * 255).toInt(), Color.red(base), Color.green(base), Color.blue(base))
+        val border = Color.argb((borderAlpha.coerceIn(0f, 1f) * 255).toInt(), 255, 255, 255)
         return GradientDrawable().apply {
             cornerRadius = radiusDp * resources.displayMetrics.density
             setColor(fill)
@@ -214,9 +235,7 @@ class MainActivity : AppCompatActivity() {
         ambientGlow = View(this)
         rootLayout.addView(
             ambientGlow,
-            FrameLayout.LayoutParams(dp(720), dp(720), Gravity.CENTER).apply {
-                bottomMargin = dp(40)
-            }
+            FrameLayout.LayoutParams(dp(720), dp(720), Gravity.CENTER).apply { bottomMargin = dp(40) }
         )
 
         drawerDimScrim = View(this).apply {
@@ -226,14 +245,13 @@ class MainActivity : AppCompatActivity() {
         }
         rootLayout.addView(drawerDimScrim, FrameLayout.LayoutParams(-1, -1))
 
-        // Main Home Layer
         val homeLayer = FrameLayout(this)
 
         // Minimal Top Bar
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(36), dp(20), dp(36), dp(12))
+            setPadding(dp(34), dp(20), dp(34), dp(10))
         }
         val logo = ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
@@ -265,18 +283,16 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(brandGroup, LinearLayout.LayoutParams(0, -2, 1f))
 
         profilePill = createTopPill("Family") { showProfileDialog() }
-        val searchPill = createTopPill("Search") { showSearchDialog() }
-        val appsPill = createTopPill("Apps") { toggleAppDrawer() }
-        val ccPill = createTopPill("Control") {
+        searchPill = createTopPill("Search") { showSearchDialog() }
+        appsPill = createTopPill("Apps") { toggleAppDrawer() }
+        ccPill = createTopPill("Control") {
             if (nativeHandle != 0L) {
-                playUiSound()
                 NativeBridge.nativeHandleKey(nativeHandle, "menu")
                 refreshStateFromRust()
             }
         }
-        val settingsPill = createTopPill("Settings") {
+        settingsPill = createTopPill("Settings") {
             if (nativeHandle != 0L) {
-                playUiSound()
                 val isOpen = currentState.optBoolean("settings_open", false)
                 NativeBridge.nativeSetSettingsOpen(nativeHandle, !isOpen)
                 refreshStateFromRust()
@@ -297,7 +313,6 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(topBarClock)
         homeLayer.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
-        // Live Glance Strip & Perf HUD (bottom-left/top-left pills)
         glanceStrip = TextView(this).apply {
             textSize = 11f
             typeface = uiFont
@@ -308,8 +323,8 @@ class MainActivity : AppCompatActivity() {
         homeLayer.addView(
             glanceStrip,
             FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
-                topMargin = dp(66)
-                marginStart = dp(36)
+                topMargin = dp(64)
+                marginStart = dp(34)
             }
         )
 
@@ -317,53 +332,62 @@ class MainActivity : AppCompatActivity() {
             textSize = 11f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#34D399"))
-            background = glassDrawable(0.40f, 0.25f, 12f, "#050A14")
+            background = glassDrawable(0.42f, 0.25f, 12f, "#050A14")
             setPadding(dp(10), dp(5), dp(10), dp(5))
             visibility = View.GONE
         }
         homeLayer.addView(
             perfHud,
             FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
-                topMargin = dp(66)
-                marginEnd = dp(36)
+                topMargin = dp(64)
+                marginEnd = dp(34)
             }
         )
 
-        // Centered Hero Clock / Date / Day Widget (Mond + Stacked Color presets)
+        usbBanner = TextView(this).apply {
+            textSize = 12f
+            typeface = uiFontBold
+            setTextColor(Color.WHITE)
+            background = glassDrawable(0.32f, 0.72f, 16f, "#38BDF8")
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            visibility = View.GONE
+            isFocusable = true
+            setOnClickListener {
+                visibility = View.GONE
+                openSystem(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
+            }
+        }
+        homeLayer.addView(
+            usbBanner,
+            FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = dp(64)
+            }
+        )
+
         heroClockContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(40), dp(24), dp(40), dp(24))
         }
-        heroDayView = TextView(this).apply {
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-        }
-        heroDateView = TextView(this).apply {
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-        }
-        heroTimeView = TextView(this).apply {
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-        }
+        heroDayView = TextView(this).apply { gravity = Gravity.CENTER; includeFontPadding = false }
+        heroDateView = TextView(this).apply { gravity = Gravity.CENTER; includeFontPadding = false }
+        heroTimeView = TextView(this).apply { gravity = Gravity.CENTER; includeFontPadding = false }
         heroClockContainer.addView(heroDayView)
         heroClockContainer.addView(heroDateView)
         heroClockContainer.addView(heroTimeView)
         homeLayer.addView(
             heroClockContainer,
-            FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply {
-                bottomMargin = dp(52)
-            }
+            FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply { bottomMargin = dp(54) }
         )
 
-        // Optional Top Shelf Card
         topShelfCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = glassDrawable(0.14f, 0.28f, 22f)
+            background = glassDrawable(0.16f, 0.30f, 22f)
             setPadding(dp(20), dp(14), dp(20), dp(14))
             visibility = View.GONE
+            isFocusable = true
+            setOnClickListener { showWatchNextDialog() }
         }
         topShelfIcon = ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
@@ -374,20 +398,20 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(14), 0, 0, 0)
         }
         topShelfTitle = TextView(this).apply {
-            text = "Glass TvOs"
-            textSize = 18f
+            text = "Top Shelf"
+            textSize = 17f
             typeface = uiFontBold
             setTextColor(Color.WHITE)
         }
         topShelfSub = TextView(this).apply {
-            text = "Press OK to launch • Hold OK for App Manager"
+            text = "OK for Watch Next • Hold app OK for Manager"
             textSize = 12f
             typeface = uiFont
             setTextColor(Color.parseColor("#B8C4D8"))
         }
         shelfText.addView(topShelfTitle)
         shelfText.addView(topShelfSub)
-        topShelfCard.addView(topShelfIcon, LinearLayout.LayoutParams(dp(44), dp(44)))
+        topShelfCard.addView(topShelfIcon, LinearLayout.LayoutParams(dp(42), dp(42)))
         topShelfCard.addView(shelfText)
         homeLayer.addView(
             topShelfCard,
@@ -398,15 +422,12 @@ class MainActivity : AppCompatActivity() {
 
         rootLayout.addView(homeLayer, FrameLayout.LayoutParams(-1, -1))
 
-        // KDE-style App Drawer Overlay (floating preview cards over blurred Mond clock)
         drawerOverlay = FrameLayout(this).apply {
             visibility = View.GONE
             alpha = 0f
             setPadding(dp(48), dp(74), dp(48), dp(58))
         }
-        val drawerScroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-        }
+        val drawerScroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         drawerGrid = GridLayout(this).apply {
             columnCount = gridColumns
             useDefaultMargins = false
@@ -415,11 +436,10 @@ class MainActivity : AppCompatActivity() {
         drawerOverlay.addView(drawerScroll, FrameLayout.LayoutParams(-1, -1))
         rootLayout.addView(drawerOverlay, FrameLayout.LayoutParams(-1, -1))
 
-        // Floating Liquid Glass Dock (Bottom)
         dockContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = glassDrawable(0.20f, 0.34f, 26f, "#0F172A")
+            background = glassDrawable(0.22f, 0.34f, 26f, "#0F172A")
             setPadding(dp(14), dp(10), dp(14), dp(10))
             elevation = dp(12).toFloat()
         }
@@ -430,7 +450,6 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        // iPhone-style Wide Line Nav Indicator (replaces Dock when App Drawer is open)
         navLineBar = View(this).apply {
             visibility = View.GONE
             alpha = 0f
@@ -460,7 +479,6 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        // Control Center Drawer
         controlCenterScroll = ScrollView(this).apply {
             visibility = View.GONE
             background = glassDrawable(0.88f, 0.32f, 26f, "#080D1B")
@@ -471,14 +489,11 @@ class MainActivity : AppCompatActivity() {
         controlCenterScroll.addView(controlCenter)
         rootLayout.addView(
             controlCenterScroll,
-            FrameLayout.LayoutParams(dp(340), -1, Gravity.END).apply {
-                topMargin = dp(18)
-                bottomMargin = dp(18)
-                marginEnd = dp(18)
+            FrameLayout.LayoutParams(dp(356), -1, Gravity.END).apply {
+                topMargin = dp(18); bottomMargin = dp(18); marginEnd = dp(18)
             }
         )
 
-        // Full Optional Settings Drawer
         settingsScroll = ScrollView(this).apply {
             visibility = View.GONE
             background = glassDrawable(0.92f, 0.32f, 26f, "#070B17")
@@ -489,14 +504,11 @@ class MainActivity : AppCompatActivity() {
         settingsScroll.addView(settingsContainer)
         rootLayout.addView(
             settingsScroll,
-            FrameLayout.LayoutParams(dp(420), -1, Gravity.END).apply {
-                topMargin = dp(18)
-                bottomMargin = dp(18)
-                marginEnd = dp(18)
+            FrameLayout.LayoutParams(dp(430), -1, Gravity.END).apply {
+                topMargin = dp(18); bottomMargin = dp(18); marginEnd = dp(18)
             }
         )
 
-        // True Night Mode / Warm Amber Tint Overlay
         nightOverlay = View(this).apply {
             setBackgroundColor(Color.parseColor("#FF7A18"))
             alpha = 0f
@@ -518,39 +530,25 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), dp(6), dp(12), dp(6))
             isFocusable = true
             isClickable = true
-            setOnClickListener {
-                playUiSound()
-                onClick()
-            }
+            setOnClickListener { playUiSound(); onClick() }
             setOnFocusChangeListener { v, hasFocus ->
                 v.animate().scaleX(if (hasFocus) 1.07f else 1f).scaleY(if (hasFocus) 1.07f else 1f)
                     .setDuration(130).start()
-                v.background = if (hasFocus) {
-                    glassDrawable(0.32f, 0.85f, 16f, "#38BDF8")
-                } else {
-                    glassDrawable(0.14f, 0.28f, 16f)
-                }
+                v.background = if (hasFocus) glassDrawable(0.32f, 0.85f, 16f, "#38BDF8")
+                else glassDrawable(0.14f, 0.28f, 16f)
             }
         }
     }
 
-    private fun pillParams(): LinearLayout.LayoutParams {
-        return LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) }
-    }
+    private fun pillParams() = LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) }
 
     private fun loadInstalledAppsIntoRust() {
         val pm = packageManager
         val discovered = linkedMapOf<String, ResolveInfo>()
-
-        pm.queryIntentActivities(
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER),
-            0
-        ).forEach { discovered[it.activityInfo.packageName] = it }
-
-        pm.queryIntentActivities(
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
-            0
-        ).forEach { discovered.putIfAbsent(it.activityInfo.packageName, it) }
+        pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER), 0)
+            .forEach { discovered[it.activityInfo.packageName] = it }
+        pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            .forEach { discovered.putIfAbsent(it.activityInfo.packageName, it) }
 
         val arr = JSONArray()
         var idx = 0
@@ -574,39 +572,30 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (arr.length() == 0) {
-            val samples = listOf("YouTube", "Jellyfin", "Netflix", "Spotify", "Kodi", "RetroArch", "VLC", "Settings")
-            samples.forEachIndexed { i, name ->
-                arr.put(JSONObject().apply {
-                    put("package_name", "demo.${name.lowercase()}")
-                    put("label", name)
-                    put("category", if (name == "Settings") "system" else "media")
-                    put("accent_hex", accentPalette[i % accentPalette.size])
-                    put("pinned", i < 5)
-                    put("locked", name == "Netflix")
-                    put("hidden", false)
-                })
-            }
+            listOf("YouTube", "Jellyfin", "Netflix", "Spotify", "Kodi", "RetroArch", "Moonlight", "Settings")
+                .forEachIndexed { i, name ->
+                    arr.put(JSONObject().apply {
+                        put("package_name", "demo.${name.lowercase()}")
+                        put("label", name)
+                        put("category", if (name == "Settings") "system" else "media")
+                        put("accent_hex", accentPalette[i % accentPalette.size])
+                        put("pinned", i < 5)
+                        put("locked", name == "Netflix")
+                        put("hidden", false)
+                    })
+                }
         }
-
-        if (nativeHandle != 0L) {
-            NativeBridge.nativeSetAppsJson(nativeHandle, arr.toString())
-        }
+        if (nativeHandle != 0L) NativeBridge.nativeSetAppsJson(nativeHandle, arr.toString())
     }
 
     private fun saveConfigToDisk() {
         if (nativeHandle == 0L) return
-        try {
-            configFile.writeText(NativeBridge.nativeExportConfigJson(nativeHandle))
-        } catch (_: Exception) {
-        }
+        try { configFile.writeText(NativeBridge.nativeExportConfigJson(nativeHandle)) } catch (_: Exception) {}
     }
 
     private fun restoreConfigFromDisk() {
         if (nativeHandle == 0L || !configFile.exists()) return
-        try {
-            NativeBridge.nativeImportConfigJson(nativeHandle, configFile.readText())
-        } catch (_: Exception) {
-        }
+        try { NativeBridge.nativeImportConfigJson(nativeHandle, configFile.readText()) } catch (_: Exception) {}
     }
 
     private fun updateClockAndHud() {
@@ -616,7 +605,6 @@ class MainActivity : AppCompatActivity() {
         val clockStyle = settings.optString("clock_style", "mond")
         val showClock = settings.optBoolean("show_clock_widget", true)
         val senior = settings.optBoolean("senior_high_contrast", false)
-
         val timeFmt = if (use24) "HH:mm" else "hh:mm a"
         val compactTime = SimpleDateFormat(if (use24) "HH:mm" else "h:mm", Locale.getDefault()).format(now)
         topBarClock.text = SimpleDateFormat(timeFmt, Locale.getDefault()).format(now)
@@ -627,52 +615,43 @@ class MainActivity : AppCompatActivity() {
         } else {
             heroClockContainer.visibility = View.VISIBLE
             topBarClock.visibility = View.GONE
-
             val dayStr = SimpleDateFormat("EEEE", Locale.getDefault()).format(now).uppercase(Locale.getDefault())
             val fullDate = SimpleDateFormat("MMMM d, yyyy", Locale.getDefault()).format(now).uppercase(Locale.getDefault())
             val shortDate = SimpleDateFormat("d MMMM", Locale.getDefault()).format(now).uppercase(Locale.getDefault())
 
             if (clockStyle == "stacked_color") {
-                // Image 2: Crisp dark glass card with huge white time, mint day, warm amber date
                 heroClockContainer.background = glassDrawable(0.45f, 0.30f, 28f, "#0D1322")
                 heroClockContainer.setPadding(dp(44), dp(26), dp(44), dp(26))
-
                 heroDayView.text = compactTime
                 heroDayView.textSize = if (senior) 74f else 62f
                 heroDayView.letterSpacing = 0.02f
                 heroDayView.typeface = uiFontBold
-                heroDayView.setTextColor(Color.parseColor("#FFFFFF"))
-
+                heroDayView.setTextColor(Color.WHITE)
                 heroDateView.text = dayStr
                 heroDateView.textSize = if (senior) 30f else 24f
                 heroDateView.letterSpacing = 0.10f
                 heroDateView.typeface = uiFontBold
                 heroDateView.setTextColor(Color.parseColor("#2DD4BF"))
                 heroDateView.setPadding(0, dp(2), 0, dp(4))
-
                 heroTimeView.text = shortDate
                 heroTimeView.textSize = if (senior) 22f else 18f
                 heroTimeView.letterSpacing = 0.08f
                 heroTimeView.typeface = uiFontBold
                 heroTimeView.setTextColor(Color.parseColor("#FB923C"))
             } else {
-                // Image 1: Mond futuristic wide-spaced uppercase DAY, clean date, dashed time
                 heroClockContainer.background = null
                 heroClockContainer.setPadding(dp(24), dp(12), dp(24), dp(12))
-
                 heroDayView.text = dayStr
                 heroDayView.textSize = if (senior) 58f else 48f
                 heroDayView.letterSpacing = 0.34f
                 heroDayView.typeface = displayMondFont
-                heroDayView.setTextColor(Color.parseColor("#FFFFFF"))
-
+                heroDayView.setTextColor(Color.WHITE)
                 heroDateView.text = fullDate
                 heroDateView.textSize = if (senior) 20f else 16f
                 heroDateView.letterSpacing = 0.22f
                 heroDateView.typeface = uiFont
                 heroDateView.setTextColor(Color.parseColor("#E2E8F0"))
                 heroDateView.setPadding(0, dp(10), 0, dp(8))
-
                 heroTimeView.text = "- ${SimpleDateFormat(timeFmt, Locale.getDefault()).format(now)} -"
                 heroTimeView.textSize = if (senior) 18f else 14f
                 heroTimeView.letterSpacing = 0.16f
@@ -681,49 +660,50 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Glance strip
         val showGlance = settings.optBoolean("show_glance_strip", true)
         glanceStrip.visibility = if (showGlance) View.VISIBLE else View.GONE
         if (showGlance) {
             val profile = currentState.optString("active_profile_name", "Family")
-            val party = if (settings.optBoolean("party_guest_mode", false)) "  •  Guest Mode" else ""
-            val remote = if (settings.optBoolean("qr_remote_enabled", false)) "  •  Remote :8787" else ""
-            glanceStrip.text = "Profile: $profile$party$remote"
+            val party = if (settings.optBoolean("party_guest_mode", false)) " • Guest" else ""
+            val remote = if (settings.optBoolean("qr_remote_enabled", false)) " • Remote :8787" else ""
+            val playing = if (NowPlayingState.title.isNotBlank()) " • ♪ ${NowPlayingState.title}" else ""
+            glanceStrip.text = "$profile$party$remote$playing"
         }
 
-        // Performance HUD
         val showPerf = settings.optBoolean("show_perf_hud", false)
         perfHud.visibility = if (showPerf) View.VISIBLE else View.GONE
         if (showPerf) {
             val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
             val mi = ActivityManager.MemoryInfo()
             am.getMemoryInfo(mi)
-            val availMb = mi.availMem / (1024 * 1024)
+            val usedMb = (mi.totalMem - mi.availMem) / (1024 * 1024)
             val totalMb = mi.totalMem / (1024 * 1024)
             val stat = StatFs(Environment.getDataDirectory().path)
             val freeGb = (stat.availableBlocksLong * stat.blockSizeLong) / (1024 * 1024 * 1024)
-            perfHud.text = "RAM ${totalMb - availMb}/${totalMb}MB  •  Disk ${freeGb}GB free"
+            perfHud.text = "RAM $usedMb/${totalMb}MB • Disk ${freeGb}GB"
         }
 
-        // Auto Day/Night warmth
         if (settings.optBoolean("auto_day_night", false)) {
             val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-            val isNight = hour >= 21 || hour < 6
-            nightOverlay.alpha = if (isNight) 0.22f else 0f
+            nightOverlay.alpha = if (hour >= 21 || hour < 6) 0.22f else 0f
         }
     }
 
     private fun refreshStateFromRust() {
         if (nativeHandle == 0L) return
-        currentState = try {
-            JSONObject(NativeBridge.nativeGetStateJson(nativeHandle))
-        } catch (_: Exception) {
-            JSONObject()
-        }
+        currentState = try { JSONObject(NativeBridge.nativeGetStateJson(nativeHandle)) } catch (_: Exception) { JSONObject() }
 
         val style = currentState.optJSONObject("theme_style") ?: JSONObject()
         val settings = currentState.optJSONObject("settings") ?: JSONObject()
-        val themeName = style.optString("name", "Glass")
+        val strings = currentState.optJSONObject("strings") ?: JSONObject()
+
+        searchPill.text = strings.optString("search", "Search")
+        appsPill.text = strings.optString("apps", "Apps")
+        ccPill.text = strings.optString("control_center", "Control")
+        settingsPill.text = strings.optString("settings", "Settings")
+        profilePill.text = currentState.optString("active_profile_name", strings.optString("profile", "Family"))
+        themeBadge.text = style.optString("name", "Glass").uppercase(Locale.getDefault())
+
         val accentHex = currentState.optString("ambient_accent_hex", "#38BDF8")
         val blurDp = style.optDouble("blur_radius_dp", 22.0).toFloat()
         val glowOn = settings.optBoolean("ambient_glow_enabled", true)
@@ -734,36 +714,23 @@ class MainActivity : AppCompatActivity() {
         val morphNavLine = settings.optBoolean("dock_morph_nav_line", true)
         val showShelf = settings.optBoolean("show_top_shelf", false)
 
-        themeBadge.text = themeName.uppercase(Locale.getDefault())
-        profilePill.text = currentState.optString("active_profile_name", "Family")
         topShelfCard.visibility = if (showShelf && !drawerOpen) View.VISIBLE else View.GONE
 
         ambientGlow.visibility = if (glowOn) View.VISIBLE else View.GONE
         if (glowOn) {
-            val accent = try {
-                Color.parseColor(accentHex)
-            } catch (_: Exception) {
-                Color.parseColor("#38BDF8")
-            }
+            val accent = try { Color.parseColor(accentHex) } catch (_: Exception) { Color.parseColor("#38BDF8") }
             ambientGlow.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 gradientType = GradientDrawable.RADIAL_GRADIENT
                 gradientRadius = dp(420).toFloat()
-                colors = intArrayOf(
-                    Color.argb(60, Color.red(accent), Color.green(accent), Color.blue(accent)),
-                    Color.TRANSPARENT
-                )
+                colors = intArrayOf(Color.argb(60, Color.red(accent), Color.green(accent), Color.blue(accent)), Color.TRANSPARENT)
             }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val targetBlur = if (drawerOpen) maxOf(blurDp * 0.7f, 18f) else 0f
             wallpaperView.setRenderEffect(
-                if (targetBlur > 0f) {
-                    RenderEffect.createBlurEffect(targetBlur, targetBlur, Shader.TileMode.CLAMP)
-                } else {
-                    null
-                }
+                if (targetBlur > 0f) RenderEffect.createBlurEffect(targetBlur, targetBlur, Shader.TileMode.CLAMP) else null
             )
         }
 
@@ -771,13 +738,11 @@ class MainActivity : AppCompatActivity() {
             nightOverlay.alpha = if (nightOn) (nightLevel * 0.44f).coerceIn(0f, 0.42f) else 0f
         }
 
-        // Morph Dock <-> Wide iPhone-style Nav Line when App Drawer opens/closes!
         if (drawerOpen) {
             drawerOverlay.visibility = View.VISIBLE
             drawerOverlay.animate().alpha(1f).setDuration(220).start()
             drawerDimScrim.visibility = View.VISIBLE
             drawerDimScrim.animate().alpha(1f).setDuration(220).start()
-
             if (morphNavLine) {
                 dockContainer.animate().alpha(0f).scaleX(0.65f).scaleY(0.45f).setDuration(190)
                     .withEndAction { dockContainer.visibility = View.GONE }.start()
@@ -787,14 +752,9 @@ class MainActivity : AppCompatActivity() {
                 navLineBar.visibility = View.GONE
             }
         } else {
-            drawerOverlay.animate().alpha(0f).setDuration(180)
-                .withEndAction { drawerOverlay.visibility = View.GONE }.start()
-            drawerDimScrim.animate().alpha(0f).setDuration(180)
-                .withEndAction { drawerDimScrim.visibility = View.GONE }.start()
-
-            navLineBar.animate().alpha(0f).setDuration(150)
-                .withEndAction { navLineBar.visibility = View.GONE }.start()
-
+            drawerOverlay.animate().alpha(0f).setDuration(180).withEndAction { drawerOverlay.visibility = View.GONE }.start()
+            drawerDimScrim.animate().alpha(0f).setDuration(180).withEndAction { drawerDimScrim.visibility = View.GONE }.start()
+            navLineBar.animate().alpha(0f).setDuration(150).withEndAction { navLineBar.visibility = View.GONE }.start()
             if (showDockSetting) {
                 dockContainer.visibility = View.VISIBLE
                 dockContainer.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).start()
@@ -814,20 +774,13 @@ class MainActivity : AppCompatActivity() {
         updateClockAndHud()
     }
 
-    private fun toggleAppDrawer() {
-        val open = currentState.optBoolean("app_drawer_open", false)
-        setAppDrawerOpen(!open)
-    }
+    private fun toggleAppDrawer() = setAppDrawerOpen(!currentState.optBoolean("app_drawer_open", false))
 
     private fun setAppDrawerOpen(open: Boolean) {
         if (nativeHandle == 0L) return
         NativeBridge.nativeSetAppDrawerOpen(nativeHandle, open)
         refreshStateFromRust()
-        if (open) {
-            renderDrawerGrid()
-        } else {
-            renderDock()
-        }
+        if (open) renderDrawerGrid() else renderDock()
     }
 
     private fun renderDock() {
@@ -850,48 +803,41 @@ class MainActivity : AppCompatActivity() {
                 isFocusable = true
                 isClickable = true
                 layoutParams = LinearLayout.LayoutParams(size + dp(16), size + dp(16)).apply {
-                    marginStart = dp(6)
-                    marginEnd = dp(6)
+                    marginStart = dp(6); marginEnd = dp(6)
                 }
             }
             val icon = ImageView(this).apply {
                 setImageDrawable(iconCache[pkg] ?: getDrawable(R.mipmap.ic_launcher))
                 scaleType = ImageView.ScaleType.FIT_CENTER
             }
+            val sheen = View(this).apply {
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(Color.parseColor("#55FFFFFF"), Color.TRANSPARENT)
+                ).apply { cornerRadius = dp(14).toFloat() }
+                alpha = 0f
+            }
             item.addView(icon, FrameLayout.LayoutParams(size, size, Gravity.CENTER))
+            item.addView(sheen, FrameLayout.LayoutParams(-1, -1))
 
             item.setOnFocusChangeListener { v, hasFocus ->
                 v.animate()
                     .scaleX(if (hasFocus) 1.22f else 1f)
                     .scaleY(if (hasFocus) 1.22f else 1f)
                     .translationY(if (hasFocus) -dp(10).toFloat() else 0f)
-                    .rotationY(if (hasFocus && tiltOn) 4f else 0f)
+                    .rotationY(if (hasFocus && tiltOn) 5f else 0f)
+                    .rotationX(if (hasFocus && tiltOn) -4f else 0f)
                     .setInterpolator(OvershootInterpolator(1.3f))
-                    .setDuration(180)
-                    .start()
-                v.background = if (hasFocus) {
-                    glassDrawable(0.32f, 0.90f, 16f, accentHex, 2)
-                } else {
-                    glassDrawable(0.14f, 0.24f, 16f)
-                }
-                if (hasFocus) {
-                    topShelfTitle.text = label
-                    topShelfSub.text = "OK to launch • Hold OK for App Manager"
-                    topShelfIcon.setImageDrawable(iconCache[pkg] ?: getDrawable(R.mipmap.ic_launcher))
-                }
+                    .setDuration(180).start()
+                sheen.animate().alpha(if (hasFocus && tiltOn) 0.7f else 0f).setDuration(180).start()
+                v.background = if (hasFocus) glassDrawable(0.32f, 0.90f, 16f, accentHex, 2)
+                else glassDrawable(0.14f, 0.24f, 16f)
             }
-            item.setOnClickListener {
-                playUiSound()
-                launchAppWithChecks(pkg, label)
-            }
-            item.setOnLongClickListener {
-                showAppManagerDialog(pkg, label)
-                true
-            }
+            item.setOnClickListener { playUiSound(); launchAppWithChecks(pkg, label) }
+            item.setOnLongClickListener { showAppManagerDialog(pkg, label); true }
             dockContainer.addView(item)
         }
 
-        // Dock App Drawer Button
         val drawerBtn = TextView(this).apply {
             text = "⋮⋮⋮"
             textSize = 20f
@@ -901,21 +847,11 @@ class MainActivity : AppCompatActivity() {
             background = glassDrawable(0.22f, 0.45f, 16f, "#38BDF8")
             isFocusable = true
             isClickable = true
-            layoutParams = LinearLayout.LayoutParams(size + dp(16), size + dp(16)).apply {
-                marginStart = dp(10)
-            }
-            setOnClickListener {
-                playUiSound()
-                setAppDrawerOpen(true)
-            }
+            layoutParams = LinearLayout.LayoutParams(size + dp(16), size + dp(16)).apply { marginStart = dp(10) }
+            setOnClickListener { playUiSound(); setAppDrawerOpen(true) }
             setOnFocusChangeListener { v, hasFocus ->
                 v.animate().scaleX(if (hasFocus) 1.2f else 1f).scaleY(if (hasFocus) 1.2f else 1f)
                     .translationY(if (hasFocus) -dp(10).toFloat() else 0f).setDuration(160).start()
-                v.background = if (hasFocus) {
-                    glassDrawable(0.45f, 0.95f, 16f, "#38BDF8", 2)
-                } else {
-                    glassDrawable(0.22f, 0.45f, 16f, "#38BDF8")
-                }
             }
         }
         dockContainer.addView(drawerBtn)
@@ -937,16 +873,16 @@ class MainActivity : AppCompatActivity() {
             val accentHex = app.optString("accent_hex", "#38BDF8")
             val locked = app.optBoolean("locked", false)
 
-            // KDE-style floating preview card with app icon & glass frame
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
+            val card = FrameLayout(this).apply {
                 background = glassDrawable(0.28f, 0.34f, 18f, "#0F172A")
-                setPadding(dp(16), dp(22), dp(16), dp(14))
                 isFocusable = true
                 isClickable = true
             }
-
+            val inner = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(16), dp(22), dp(16), dp(14))
+            }
             val icon = ImageView(this).apply {
                 setImageDrawable(iconCache[pkg] ?: getDrawable(R.mipmap.ic_launcher))
                 scaleType = ImageView.ScaleType.FIT_CENTER
@@ -960,33 +896,33 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER
                 setPadding(0, dp(12), 0, 0)
             }
-
-            card.addView(icon, LinearLayout.LayoutParams(dp(58), dp(58)))
-            card.addView(title, LinearLayout.LayoutParams(-1, -2))
+            val sheen = View(this).apply {
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(Color.parseColor("#44FFFFFF"), Color.TRANSPARENT)
+                ).apply { cornerRadius = dp(18).toFloat() }
+                alpha = 0f
+            }
+            inner.addView(icon, LinearLayout.LayoutParams(dp(58), dp(58)))
+            inner.addView(title, LinearLayout.LayoutParams(-1, -2))
+            card.addView(inner, FrameLayout.LayoutParams(-1, -1))
+            card.addView(sheen, FrameLayout.LayoutParams(-1, -1))
 
             card.setOnFocusChangeListener { v, hasFocus ->
                 v.animate()
                     .scaleX(if (hasFocus) focusScale else 1f)
                     .scaleY(if (hasFocus) focusScale else 1f)
-                    .rotationY(if (hasFocus && tiltOn) 3.5f else 0f)
+                    .rotationY(if (hasFocus && tiltOn) 4.5f else 0f)
+                    .rotationX(if (hasFocus && tiltOn) -3f else 0f)
                     .setInterpolator(OvershootInterpolator(1.2f))
-                    .setDuration(170)
-                    .start()
+                    .setDuration(170).start()
+                sheen.animate().alpha(if (hasFocus && tiltOn) 0.75f else 0f).setDuration(170).start()
                 v.elevation = if (hasFocus) dp(14).toFloat() else 0f
-                v.background = if (hasFocus) {
-                    glassDrawable(0.42f, 0.90f, 18f, accentHex, 2)
-                } else {
-                    glassDrawable(0.28f, 0.34f, 18f, "#0F172A")
-                }
+                v.background = if (hasFocus) glassDrawable(0.42f, 0.90f, 18f, accentHex, 2)
+                else glassDrawable(0.28f, 0.34f, 18f, "#0F172A")
             }
-            card.setOnClickListener {
-                playUiSound()
-                launchAppWithChecks(pkg, label)
-            }
-            card.setOnLongClickListener {
-                showAppManagerDialog(pkg, label)
-                true
-            }
+            card.setOnClickListener { playUiSound(); launchAppWithChecks(pkg, label) }
+            card.setOnLongClickListener { showAppManagerDialog(pkg, label); true }
 
             val lp = GridLayout.LayoutParams().apply {
                 width = 0
@@ -999,44 +935,227 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showAppManagerDialog(pkg: String, label: String) {
-        val options = arrayOf(
-            "Pin / Unpin to Dock",
-            "Hide App",
-            "Lock / Unlock with PIN",
-            "Android App Info"
+    private fun renderControlCenter() {
+        controlCenter.removeAllViews()
+        val settings = currentState.optJSONObject("settings") ?: JSONObject()
+        val theme = currentState.optString("theme", "glass").uppercase(Locale.getDefault())
+        val clockStyle = settings.optString("clock_style", "mond").uppercase(Locale.getDefault())
+        val sleepRem = currentState.optLong("sleep_timer_seconds_remaining", 0L)
+        val sleepLabel = if (sleepRem > 0) "${(sleepRem + 59) / 60} min" else "Off"
+
+        controlCenter.addView(drawerHeader("Control Center"))
+        if (NowPlayingState.title.isNotBlank()) {
+            controlCenter.addView(panelBtn("♪ ${NowPlayingState.title} — ${NowPlayingState.artist}") {})
+        }
+        controlCenter.addView(panelBtn("Theme: $theme") {
+            NativeBridge.nativeCycleTheme(nativeHandle); saveConfigToDisk(); refreshStateFromRust()
+        })
+        controlCenter.addView(panelBtn("Clock Design: $clockStyle") {
+            NativeBridge.nativeCycleClockStyle(nativeHandle); saveConfigToDisk(); refreshStateFromRust()
+        })
+        controlCenter.addView(panelBtn("Language: ${settings.optString("language", "en").uppercase(Locale.getDefault())}") {
+            NativeBridge.nativeCycleLanguage(nativeHandle); saveConfigToDisk(); refreshStateFromRust()
+        })
+        controlCenter.addView(panelToggleBtn("Night Mode Tint", settings.optBoolean("night_mode_enabled", false)) {
+            toggleSetting("night_mode_enabled")
+        })
+        controlCenter.addView(panelToggleBtn("Ambient Glow", settings.optBoolean("ambient_glow_enabled", true)) {
+            toggleSetting("ambient_glow_enabled")
+        })
+        controlCenter.addView(panelBtn("QR Phone Remote (Show Code)") { showQrRemoteDialog() })
+        controlCenter.addView(panelBtn("Watch Next / Continue Watching") { showWatchNextDialog() })
+        controlCenter.addView(panelBtn("Gaming Hub") { showGamingHubDialog() })
+        controlCenter.addView(panelBtn("APK Sideload Manager") { showApkManagerDialog() })
+        controlCenter.addView(panelBtn("Sleep Timer: $sleepLabel") {
+            NativeBridge.nativeCycleSleepTimer(nativeHandle); refreshStateFromRust()
+        })
+        controlCenter.addView(panelBtn("Backup / Restore JSON") { showBackupRestoreDialog() })
+        controlCenter.addView(panelBtn("Home-Button Remap (Accessibility)") { openSystem(Settings.ACTION_ACCESSIBILITY_SETTINGS) })
+        controlCenter.addView(panelBtn("Now Playing Access") { openSystem(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) })
+        controlCenter.addView(panelBtn("Captions / Subtitles") { openSystem(Settings.ACTION_CAPTIONING_SETTINGS) })
+        controlCenter.addView(panelBtn("Wi-Fi Settings") { openSystem(Settings.ACTION_WIFI_SETTINGS) })
+        controlCenter.addView(panelBtn("Bluetooth Settings") { openSystem(Settings.ACTION_BLUETOOTH_SETTINGS) })
+        controlCenter.addView(panelBtn("Display / Refresh Rate") { openSystem(Settings.ACTION_DISPLAY_SETTINGS) })
+        controlCenter.addView(panelBtn("Audio / Sound") { openSystem(Settings.ACTION_SOUND_SETTINGS) })
+        controlCenter.addView(panelBtn("Full Settings") {
+            NativeBridge.nativeSetSettingsOpen(nativeHandle, true); refreshStateFromRust()
+        })
+        controlCenter.addView(panelBtn("Close") {
+            NativeBridge.nativeHandleKey(nativeHandle, "back"); refreshStateFromRust()
+        })
+    }
+
+    private fun renderSettingsPanel() {
+        settingsContainer.removeAllViews()
+        val settings = currentState.optJSONObject("settings") ?: JSONObject()
+        settingsContainer.addView(drawerHeader("Optional Settings"))
+
+        val toggles = listOf(
+            "show_clock_widget" to "Hero Clock / Date / Day",
+            "use_24h_clock" to "24-Hour Clock Format",
+            "show_dock" to "Floating Glass Dock",
+            "dock_morph_nav_line" to "Dock → Wide Nav Line in Drawer",
+            "show_top_shelf" to "Top Shelf Preview Card",
+            "ambient_glow_enabled" to "Adaptive Ambient Glow",
+            "card_tilt_sheen_enabled" to "3D Card Tilt & Focus Sheen",
+            "night_mode_enabled" to "Night Mode Warm Tint",
+            "auto_day_night" to "Auto Day / Night Tint",
+            "seasonal_theme_auto" to "Auto Seasonal / Festival Theme",
+            "ui_sounds_enabled" to "UI Navigation Sounds",
+            "show_glance_strip" to "Live Glance Strip",
+            "show_perf_hud" to "Performance HUD (RAM/Disk)",
+            "party_guest_mode" to "Party / Guest Mode",
+            "senior_high_contrast" to "Senior / High-Contrast Mode",
+            "kids_curfew_enabled" to "Kids Bedtime Curfew (9 PM)",
+            "qr_remote_enabled" to "QR Phone Web Remote (:8787)",
+            "watch_next_enabled" to "Watch Next / Continue Watching",
+            "usb_prompt_enabled" to "USB / NAS Quick Prompt",
+            "screensaver_ambient_sound" to "Screensaver Ambient Rain Sound",
+            "screensaver_video_enabled" to "4K Video Aerial (aerial.mp4)",
+            "gaming_hub_enabled" to "Gaming Hub Shelf"
         )
+        for ((key, label) in toggles) {
+            settingsContainer.addView(
+                panelToggleBtn(label, settings.optBoolean(key, false)) {
+                    toggleSetting(key); renderDock(); renderDrawerGrid()
+                }
+            )
+        }
+        settingsContainer.addView(panelBtn("Backup / Restore / Export Theme") { showBackupRestoreDialog() })
+        settingsContainer.addView(panelBtn("Check GitHub Updates") { checkGitHubUpdates() })
+        settingsContainer.addView(panelBtn("Safe Mode Reset") {
+            NativeBridge.nativeResetSafeMode(nativeHandle)
+            saveConfigToDisk(); refreshStateFromRust(); renderDock(); renderDrawerGrid()
+            Toast.makeText(this, "Reset to Minimal Safe Mode", Toast.LENGTH_SHORT).show()
+        })
+        settingsContainer.addView(panelBtn("Close Settings") {
+            NativeBridge.nativeSetSettingsOpen(nativeHandle, false); refreshStateFromRust()
+        })
+    }
+
+    private fun showQrRemoteDialog() {
+        val settings = currentState.optJSONObject("settings") ?: JSONObject()
+        if (!settings.optBoolean("qr_remote_enabled", false)) {
+            NativeBridge.nativeToggleSetting(nativeHandle, "qr_remote_enabled")
+            saveConfigToDisk()
+            refreshStateFromRust()
+        }
+        val url = "http://${getLocalIp()}:8787"
+        val qrBmp = QrCodeUtil.generate(url, 380)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(20), dp(20), dp(20), dp(12))
+            if (qrBmp != null) {
+                addView(ImageView(this@MainActivity).apply { setImageBitmap(qrBmp) }, LinearLayout.LayoutParams(dp(220), dp(220)))
+            }
+            addView(TextView(this@MainActivity).apply {
+                text = "Scan to open Phone Remote\n$url\n\nSupports D-pad, Send URL, Search & /sync/export"
+                gravity = Gravity.CENTER
+                setPadding(0, dp(12), 0, 0)
+            })
+        }
+        AlertDialog.Builder(this).setTitle("QR Phone Web Remote").setView(box).setPositiveButton("Done", null).show()
+    }
+
+    private fun showWatchNextDialog() {
+        val items = WatchNextHelper.queryItems(this)
+        if (items.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Watch Next / Continue Watching")
+                .setMessage("No Watch Next programs published yet by installed streaming apps on this device.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Watch Next")
+            .setItems(items.map { it.title }.toTypedArray()) { _, idx ->
+                val uri = items[idx].intentUri
+                if (uri.isNotBlank()) {
+                    try { startActivity(Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)) } catch (_: Exception) {}
+                }
+            }.show()
+    }
+
+    private fun showGamingHubDialog() {
+        val games = currentState.optJSONArray("gaming_apps") ?: JSONArray()
+        if (games.length() == 0) {
+            AlertDialog.Builder(this)
+                .setTitle("Gaming Hub")
+                .setMessage("No emulators or cloud gaming apps detected (RetroArch, Moonlight, Steam Link, GeForce NOW, Xbox, etc.).")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        val names = (0 until games.length()).map { games.getJSONObject(it).optString("label") }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Gaming Hub")
+            .setItems(names) { _, idx ->
+                val app = games.getJSONObject(idx)
+                launchAppWithChecks(app.optString("package_name"), app.optString("label"))
+            }.show()
+    }
+
+    private fun showApkManagerDialog() {
+        val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val apks = dl?.listFiles { f -> f.isFile && f.name.endsWith(".apk", true) }?.toList().orEmpty()
+        if (apks.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("APK Sideload Manager")
+                .setMessage("No .apk files found in Downloads folder.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Downloaded APKs")
+            .setItems(apks.map { "${it.name} (${it.length() / (1024 * 1024)} MB)" }.toTypedArray()) { _, idx ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(Uri.fromFile(apks[idx]), "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
+                } catch (_: Exception) {
+                    Toast.makeText(this, "Grant install permission or open via file manager", Toast.LENGTH_LONG).show()
+                }
+            }.show()
+    }
+
+    private fun showBackupRestoreDialog() {
+        val configJson = NativeBridge.nativeExportConfigJson(nativeHandle)
+        val themeJson = NativeBridge.nativeExportThemeJson(nativeHandle)
+        val options = arrayOf("Save Backup Now", "View Current Config JSON", "View Shareable Theme JSON")
+        AlertDialog.Builder(this)
+            .setTitle("Backup & Theme Export")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        saveConfigToDisk()
+                        Toast.makeText(this, "Saved to ${configFile.absolutePath}", Toast.LENGTH_LONG).show()
+                    }
+                    1 -> AlertDialog.Builder(this).setTitle("Config JSON").setMessage(configJson).setPositiveButton("OK", null).show()
+                    2 -> AlertDialog.Builder(this).setTitle("Theme JSON").setMessage(themeJson).setPositiveButton("OK", null).show()
+                }
+            }.show()
+    }
+
+    private fun showAppManagerDialog(pkg: String, label: String) {
+        val options = arrayOf("Pin / Unpin to Dock", "Hide App", "Lock / Unlock with PIN", "Android App Info")
         AlertDialog.Builder(this)
             .setTitle(label)
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> {
-                        NativeBridge.nativeTogglePinApp(nativeHandle, pkg)
-                        Toast.makeText(this, "Dock pin updated for $label", Toast.LENGTH_SHORT).show()
-                    }
-                    1 -> {
-                        NativeBridge.nativeToggleHideApp(nativeHandle, pkg)
-                        Toast.makeText(this, "Hidden $label", Toast.LENGTH_SHORT).show()
-                    }
-                    2 -> {
-                        NativeBridge.nativeToggleLockApp(nativeHandle, pkg)
-                        Toast.makeText(this, "Lock toggled for $label", Toast.LENGTH_SHORT).show()
-                    }
+                    0 -> NativeBridge.nativeTogglePinApp(nativeHandle, pkg)
+                    1 -> NativeBridge.nativeToggleHideApp(nativeHandle, pkg)
+                    2 -> NativeBridge.nativeToggleLockApp(nativeHandle, pkg)
                     3 -> {
                         try {
                             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                                 data = Uri.parse("package:$pkg")
                             })
-                        } catch (_: Exception) {
-                        }
+                        } catch (_: Exception) {}
                     }
                 }
-                saveConfigToDisk()
-                refreshStateFromRust()
-                renderDock()
-                renderDrawerGrid()
-            }
-            .show()
+                saveConfigToDisk(); refreshStateFromRust(); renderDock(); renderDrawerGrid()
+            }.show()
     }
 
     private fun launchAppWithChecks(pkg: String, label: String) {
@@ -1057,133 +1176,12 @@ class MainActivity : AppCompatActivity() {
     private fun actuallyLaunchApp(pkg: String, label: String) {
         val intent = launchIntents[pkg]
         if (intent != null) {
-            try {
-                startActivity(intent)
-            } catch (_: Exception) {
+            try { startActivity(intent) } catch (_: Exception) {
                 Toast.makeText(this, "Could not launch $label", Toast.LENGTH_SHORT).show()
             }
         } else {
             Toast.makeText(this, "Demo item: $label", Toast.LENGTH_SHORT).show()
         }
-    }
-
-    private fun renderControlCenter() {
-        controlCenter.removeAllViews()
-        val settings = currentState.optJSONObject("settings") ?: JSONObject()
-        val theme = currentState.optString("theme", "glass").uppercase(Locale.getDefault())
-        val clockStyle = settings.optString("clock_style", "mond").uppercase(Locale.getDefault())
-        val sleepRem = currentState.optLong("sleep_timer_seconds_remaining", 0L)
-        val sleepLabel = if (sleepRem > 0) "${(sleepRem + 59) / 60} min" else "Off"
-
-        controlCenter.addView(drawerHeader("Control Center"))
-        controlCenter.addView(panelBtn("Theme: $theme") {
-            NativeBridge.nativeCycleTheme(nativeHandle)
-            saveConfigToDisk()
-            refreshStateFromRust()
-        })
-        controlCenter.addView(panelBtn("Clock Design: $clockStyle") {
-            NativeBridge.nativeCycleClockStyle(nativeHandle)
-            saveConfigToDisk()
-            refreshStateFromRust()
-        })
-        controlCenter.addView(panelToggleBtn("Night Mode Tint", settings.optBoolean("night_mode_enabled", false)) {
-            toggleSetting("night_mode_enabled")
-        })
-        controlCenter.addView(panelToggleBtn("Ambient Glow", settings.optBoolean("ambient_glow_enabled", true)) {
-            toggleSetting("ambient_glow_enabled")
-        })
-        controlCenter.addView(panelToggleBtn("QR Phone Remote", settings.optBoolean("qr_remote_enabled", false)) {
-            val enabled = NativeBridge.nativeToggleSetting(nativeHandle, "qr_remote_enabled")
-            saveConfigToDisk()
-            refreshStateFromRust()
-            if (enabled) {
-                Toast.makeText(
-                    this,
-                    "Open http://${getLocalIp()}:8787 on your phone",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        })
-        controlCenter.addView(panelBtn("Sleep Timer: $sleepLabel") {
-            NativeBridge.nativeCycleSleepTimer(nativeHandle)
-            refreshStateFromRust()
-        })
-        controlCenter.addView(panelBtn("Open Full Settings") {
-            NativeBridge.nativeSetSettingsOpen(nativeHandle, true)
-            refreshStateFromRust()
-        })
-        controlCenter.addView(panelBtn("Switch Profile") { showProfileDialog() })
-        controlCenter.addView(panelBtn("Wi-Fi Settings") { openSystem(Settings.ACTION_WIFI_SETTINGS) })
-        controlCenter.addView(panelBtn("Bluetooth Settings") { openSystem(Settings.ACTION_BLUETOOTH_SETTINGS) })
-        controlCenter.addView(panelBtn("Display Settings") { openSystem(Settings.ACTION_DISPLAY_SETTINGS) })
-        controlCenter.addView(panelBtn("Sound Settings") { openSystem(Settings.ACTION_SOUND_SETTINGS) })
-        controlCenter.addView(panelBtn("Close") {
-            NativeBridge.nativeHandleKey(nativeHandle, "back")
-            refreshStateFromRust()
-        })
-    }
-
-    private fun renderSettingsPanel() {
-        settingsContainer.removeAllViews()
-        val settings = currentState.optJSONObject("settings") ?: JSONObject()
-
-        settingsContainer.addView(drawerHeader("Optional Settings"))
-
-        val toggles = listOf(
-            "show_clock_widget" to "Hero Clock / Date / Day",
-            "use_24h_clock" to "24-Hour Clock Format",
-            "show_dock" to "Floating Glass Dock",
-            "dock_morph_nav_line" to "Dock → Wide Nav Line in Drawer",
-            "show_top_shelf" to "Top Shelf Preview Card",
-            "ambient_glow_enabled" to "Adaptive Ambient Glow",
-            "card_tilt_sheen_enabled" to "3D Card Tilt & Focus Sheen",
-            "night_mode_enabled" to "Night Mode Warm Tint",
-            "auto_day_night" to "Auto Day / Night Tint",
-            "ui_sounds_enabled" to "UI Navigation Sounds",
-            "show_glance_strip" to "Live Glance Strip",
-            "show_perf_hud" to "Performance HUD (RAM/Disk)",
-            "party_guest_mode" to "Party / Guest Mode",
-            "senior_high_contrast" to "Senior / High-Contrast Mode",
-            "kids_curfew_enabled" to "Kids Bedtime Curfew (9 PM)",
-            "qr_remote_enabled" to "QR Phone Web Remote (:8787)",
-            "watch_next_enabled" to "Watch Next Integration",
-            "usb_prompt_enabled" to "USB / NAS Quick Prompt",
-            "screensaver_ambient_sound" to "Screensaver Ambient Sound"
-        )
-
-        for ((key, label) in toggles) {
-            settingsContainer.addView(
-                panelToggleBtn(label, settings.optBoolean(key, false)) {
-                    toggleSetting(key)
-                    renderDock()
-                    renderDrawerGrid()
-                }
-            )
-        }
-
-        settingsContainer.addView(panelBtn("Cycle Clock Design (Mond / Stacked / Minimal)") {
-            NativeBridge.nativeCycleClockStyle(nativeHandle)
-            saveConfigToDisk()
-            refreshStateFromRust()
-        })
-        settingsContainer.addView(panelBtn("Cycle Theme Preset") {
-            NativeBridge.nativeCycleTheme(nativeHandle)
-            saveConfigToDisk()
-            refreshStateFromRust()
-        })
-        settingsContainer.addView(panelBtn("Check GitHub Updates") { checkGitHubUpdates() })
-        settingsContainer.addView(panelBtn("Safe Mode Reset") {
-            NativeBridge.nativeResetSafeMode(nativeHandle)
-            saveConfigToDisk()
-            refreshStateFromRust()
-            renderDock()
-            renderDrawerGrid()
-            Toast.makeText(this, "Reset to Minimal Safe Mode", Toast.LENGTH_SHORT).show()
-        })
-        settingsContainer.addView(panelBtn("Close Settings") {
-            NativeBridge.nativeSetSettingsOpen(nativeHandle, false)
-            refreshStateFromRust()
-        })
     }
 
     private fun toggleSetting(key: String) {
@@ -1193,80 +1191,55 @@ class MainActivity : AppCompatActivity() {
         refreshStateFromRust()
     }
 
-    private fun drawerHeader(title: String): TextView {
-        return TextView(this).apply {
-            text = title
-            textSize = 22f
-            typeface = uiFontBold
-            setTextColor(Color.WHITE)
-            setPadding(0, 0, 0, dp(14))
-        }
+    private fun drawerHeader(title: String) = TextView(this).apply {
+        text = title; textSize = 22f; typeface = uiFontBold; setTextColor(Color.WHITE); setPadding(0, 0, 0, dp(14))
     }
 
     private fun panelToggleBtn(label: String, isOn: Boolean, onClick: () -> Unit): TextView {
-        val stateText = if (isOn) "ON" else "OFF"
-        return panelBtn("$label   [$stateText]", onClick).apply {
+        return panelBtn("$label   [${if (isOn) "ON" else "OFF"}]", onClick).apply {
             setTextColor(if (isOn) Color.parseColor("#E0F2FE") else Color.parseColor("#94A3B8"))
         }
     }
 
-    private fun panelBtn(label: String, onClick: () -> Unit): TextView {
-        return TextView(this).apply {
-            text = label
-            textSize = 13f
-            typeface = uiFontBold
-            setTextColor(Color.parseColor("#F8FAFC"))
-            background = glassDrawable(0.14f, 0.28f, 14f)
-            setPadding(dp(14), dp(11), dp(14), dp(11))
-            isFocusable = true
-            isClickable = true
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
-            setOnClickListener {
-                playUiSound()
-                onClick()
-            }
-            setOnFocusChangeListener { v, hasFocus ->
-                v.background = if (hasFocus) {
-                    glassDrawable(0.32f, 0.85f, 14f, "#38BDF8")
-                } else {
-                    glassDrawable(0.14f, 0.28f, 14f)
-                }
-            }
+    private fun panelBtn(label: String, onClick: () -> Unit) = TextView(this).apply {
+        text = label; textSize = 13f; typeface = uiFontBold; setTextColor(Color.parseColor("#F8FAFC"))
+        background = glassDrawable(0.14f, 0.28f, 14f)
+        setPadding(dp(14), dp(11), dp(14), dp(11))
+        isFocusable = true; isClickable = true
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
+        setOnClickListener { playUiSound(); onClick() }
+        setOnFocusChangeListener { v, hasFocus ->
+            v.background = if (hasFocus) glassDrawable(0.32f, 0.85f, 14f, "#38BDF8") else glassDrawable(0.14f, 0.28f, 14f)
         }
     }
 
     private fun handleRemoteCommand(cmd: String) {
-        when (cmd) {
-            "drawer" -> toggleAppDrawer()
-            "menu" -> {
-                NativeBridge.nativeHandleKey(nativeHandle, "menu")
-                refreshStateFromRust()
+        when {
+            cmd.startsWith("open_url:") -> {
+                val url = cmd.removePrefix("open_url:")
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
             }
-            "back" -> {
-                NativeBridge.nativeHandleKey(nativeHandle, "back")
-                refreshStateFromRust()
+            cmd.startsWith("type:") -> {
+                val text = cmd.removePrefix("type:")
+                Toast.makeText(this, "Search from phone: $text", Toast.LENGTH_SHORT).show()
+                showSearchDialog(text)
             }
-            "up", "down", "left", "right", "select" -> {
+            cmd == "drawer" -> toggleAppDrawer()
+            cmd == "menu" -> { NativeBridge.nativeHandleKey(nativeHandle, "menu"); refreshStateFromRust() }
+            cmd == "back" -> { NativeBridge.nativeHandleKey(nativeHandle, "back"); refreshStateFromRust() }
+            else -> {
                 val res = NativeBridge.nativeHandleKey(nativeHandle, cmd)
-                if (res.startsWith("launch:")) {
-                    val pkg = res.removePrefix("launch:")
-                    launchAppWithChecks(pkg, pkg)
-                }
+                if (res.startsWith("launch:")) launchAppWithChecks(res.removePrefix("launch:"), res)
                 refreshStateFromRust()
             }
         }
     }
 
-    private fun getLocalIp(): String {
-        return try {
-            NetworkInterface.getNetworkInterfaces().toList()
-                .flatMap { it.inetAddresses.toList() }
-                .firstOrNull { !it.isLoopbackAddress && it is Inet4Address }
-                ?.hostAddress ?: "127.0.0.1"
-        } catch (_: Exception) {
-            "127.0.0.1"
-        }
-    }
+    private fun getLocalIp(): String = try {
+        NetworkInterface.getNetworkInterfaces().toList()
+            .flatMap { it.inetAddresses.toList() }
+            .firstOrNull { !it.isLoopbackAddress && it is Inet4Address }?.hostAddress ?: "127.0.0.1"
+    } catch (_: Exception) { "127.0.0.1" }
 
     private fun checkGitHubUpdates() {
         Toast.makeText(this, "Checking GitHub Releases…", Toast.LENGTH_SHORT).show()
@@ -1274,23 +1247,16 @@ class MainActivity : AppCompatActivity() {
             try {
                 val conn = URL("https://api.github.com/repos/imursatyam/glass-tvos/releases/latest").openConnection()
                 conn.setRequestProperty("Accept", "application/vnd.github+json")
-                val body = conn.getInputStream().bufferedReader().use { it.readText() }
-                val latest = JSONObject(body).optString("tag_name", "unknown")
-                runOnUiThread {
-                    Toast.makeText(this, "Latest release: $latest (installed: v0.2.0)", Toast.LENGTH_LONG).show()
-                }
+                val latest = JSONObject(conn.getInputStream().bufferedReader().use { it.readText() }).optString("tag_name", "unknown")
+                runOnUiThread { Toast.makeText(this, "Latest: $latest (installed: v0.3.0)", Toast.LENGTH_LONG).show() }
             } catch (_: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "Could not reach GitHub", Toast.LENGTH_SHORT).show()
-                }
+                runOnUiThread { Toast.makeText(this, "Could not reach GitHub", Toast.LENGTH_SHORT).show() }
             }
         }
     }
 
     private fun openSystem(action: String) {
-        try {
-            startActivity(Intent(action))
-        } catch (_: Exception) {
+        try { startActivity(Intent(action)) } catch (_: Exception) {
             Toast.makeText(this, "Settings screen unavailable", Toast.LENGTH_SHORT).show()
         }
     }
@@ -1298,38 +1264,22 @@ class MainActivity : AppCompatActivity() {
     private fun showProfileDialog() {
         val ids = arrayOf("family", "cinema", "kids")
         val names = arrayOf("Family", "Cinema Night", "Kids (PIN: 0000)")
-        AlertDialog.Builder(this)
-            .setTitle("Switch Profile")
-            .setItems(names) { _, which ->
-                if (nativeHandle != 0L) {
-                    NativeBridge.nativeSwitchProfile(nativeHandle, ids[which])
-                    saveConfigToDisk()
-                    refreshStateFromRust()
-                }
+        AlertDialog.Builder(this).setTitle("Switch Profile").setItems(names) { _, w ->
+            if (nativeHandle != 0L) {
+                NativeBridge.nativeSwitchProfile(nativeHandle, ids[w])
+                saveConfigToDisk(); refreshStateFromRust()
             }
-            .show()
+        }.show()
     }
 
-    private fun showSearchDialog() {
-        val input = EditText(this).apply {
-            hint = "Search apps (fuzzy Rust search)…"
-            setSingleLine()
-        }
-        val listContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(12), 0, 0)
-        }
+    private fun showSearchDialog(prefill: String = "") {
+        val input = EditText(this).apply { hint = "Search apps…"; setSingleLine(); setText(prefill) }
+        val listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(12), 0, 0) }
         val wrapper = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(12))
-            addView(input)
-            addView(ScrollView(this@MainActivity).apply { addView(listContainer) })
+            orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(12))
+            addView(input); addView(ScrollView(this@MainActivity).apply { addView(listContainer) })
         }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Search")
-            .setView(wrapper)
-            .setNegativeButton("Close", null)
-            .create()
+        val dialog = AlertDialog.Builder(this).setTitle("Search").setView(wrapper).setNegativeButton("Close", null).create()
 
         fun updateResults(query: String) {
             listContainer.removeAllViews()
@@ -1337,31 +1287,20 @@ class MainActivity : AppCompatActivity() {
             val results = JSONArray(NativeBridge.nativeSearchJson(nativeHandle, query))
             for (i in 0 until minOf(results.length(), 10)) {
                 val app = results.getJSONObject(i)
-                val pkg = app.optString("package_name")
-                val label = app.optString("label")
                 val row = TextView(this).apply {
-                    text = label
-                    textSize = 16f
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    text = app.optString("label"); textSize = 16f; setPadding(dp(12), dp(10), dp(12), dp(10))
                     isFocusable = true
-                    setOnClickListener {
-                        dialog.dismiss()
-                        launchAppWithChecks(pkg, label)
-                    }
+                    setOnClickListener { dialog.dismiss(); launchAppWithChecks(app.optString("package_name"), app.optString("label")) }
                 }
                 listContainer.addView(row)
             }
         }
-
         input.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                updateResults(s?.toString().orEmpty())
-            }
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { updateResults(s?.toString().orEmpty()) }
             override fun afterTextChanged(s: Editable?) {}
         })
-        updateResults("")
-        dialog.show()
+        updateResults(prefill); dialog.show()
     }
 
     private fun promptPinAndRun(title: String, onSuccess: () -> Unit) {
@@ -1369,44 +1308,43 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
             hint = "PIN"
         }
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(input)
+        AlertDialog.Builder(this).setTitle(title).setView(input)
             .setPositiveButton("Unlock") { _, _ ->
-                if (nativeHandle != 0L && NativeBridge.nativeVerifyPin(nativeHandle, input.text.toString())) {
-                    onSuccess()
-                } else {
-                    Toast.makeText(this, "Incorrect PIN", Toast.LENGTH_SHORT).show()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+                if (nativeHandle != 0L && NativeBridge.nativeVerifyPin(nativeHandle, input.text.toString())) onSuccess()
+                else Toast.makeText(this, "Incorrect PIN", Toast.LENGTH_SHORT).show()
+            }.setNegativeButton("Cancel", null).show()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (nativeHandle != 0L) {
             when (keyCode) {
-                KeyEvent.KEYCODE_MENU -> {
-                    NativeBridge.nativeHandleKey(nativeHandle, "menu")
-                    refreshStateFromRust()
-                    return true
-                }
-                KeyEvent.KEYCODE_SEARCH -> {
-                    showSearchDialog()
-                    return true
-                }
+                KeyEvent.KEYCODE_MENU -> { NativeBridge.nativeHandleKey(nativeHandle, "menu"); refreshStateFromRust(); return true }
+                KeyEvent.KEYCODE_SEARCH -> { showSearchDialog(); return true }
                 KeyEvent.KEYCODE_BACK -> {
+                    if (event?.repeatCount == 0) backPressDownAt = System.currentTimeMillis()
                     if (currentState.optBoolean("settings_open", false)
                         || currentState.optBoolean("control_center_open", false)
                         || currentState.optBoolean("app_drawer_open", false)
                     ) {
-                        NativeBridge.nativeHandleKey(nativeHandle, "back")
-                        refreshStateFromRust()
-                        return true
+                        NativeBridge.nativeHandleKey(nativeHandle, "back"); refreshStateFromRust(); return true
                     }
                 }
             }
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && backPressDownAt > 0L && nativeHandle != 0L) {
+            val held = System.currentTimeMillis() - backPressDownAt
+            backPressDownAt = 0L
+            if (held > 2500L) {
+                NativeBridge.nativeResetSafeMode(nativeHandle)
+                saveConfigToDisk(); refreshStateFromRust(); renderDock(); renderDrawerGrid()
+                Toast.makeText(this, "Safe Mode Activated (Hold Back)", Toast.LENGTH_LONG).show()
+                return true
+            }
+        }
+        return super.onKeyUp(keyCode, event)
     }
 }

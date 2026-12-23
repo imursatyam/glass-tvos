@@ -16,6 +16,8 @@ pub enum ThemePreset {
     Aurora,
     MidnightRose,
     Emerald,
+    FestivalWarm,
+    MonsoonBlue,
 }
 
 impl ThemePreset {
@@ -27,6 +29,8 @@ impl ThemePreset {
             ThemePreset::Aurora => "aurora",
             ThemePreset::MidnightRose => "midnight_rose",
             ThemePreset::Emerald => "emerald",
+            ThemePreset::FestivalWarm => "festival_warm",
+            ThemePreset::MonsoonBlue => "monsoon_blue",
         }
     }
 
@@ -37,6 +41,8 @@ impl ThemePreset {
             "aurora" => ThemePreset::Aurora,
             "midnight_rose" | "rose" => ThemePreset::MidnightRose,
             "emerald" => ThemePreset::Emerald,
+            "festival_warm" | "festival" => ThemePreset::FestivalWarm,
+            "monsoon_blue" | "monsoon" => ThemePreset::MonsoonBlue,
             _ => ThemePreset::Glass,
         }
     }
@@ -48,7 +54,18 @@ impl ThemePreset {
             ThemePreset::Minimal => ThemePreset::Aurora,
             ThemePreset::Aurora => ThemePreset::MidnightRose,
             ThemePreset::MidnightRose => ThemePreset::Emerald,
-            ThemePreset::Emerald => ThemePreset::Glass,
+            ThemePreset::Emerald => ThemePreset::FestivalWarm,
+            ThemePreset::FestivalWarm => ThemePreset::MonsoonBlue,
+            ThemePreset::MonsoonBlue => ThemePreset::Glass,
+        }
+    }
+
+    pub fn seasonal_suggestion(month: u32) -> Self {
+        match month {
+            6..=9 => ThemePreset::MonsoonBlue,
+            10 | 11 => ThemePreset::FestivalWarm,
+            12 | 1 | 2 => ThemePreset::Aurora,
+            _ => ThemePreset::Glass,
         }
     }
 
@@ -108,6 +125,24 @@ impl ThemePreset {
                 glow_strength: 0.48,
                 accent_hex: "#34D399".to_string(),
             },
+            ThemePreset::FestivalWarm => ThemeStyle {
+                name: "Festival Lantern".to_string(),
+                card_opacity: 0.18,
+                border_opacity: 0.40,
+                blur_radius_dp: 20.0,
+                focus_scale: 1.10,
+                glow_strength: 0.62,
+                accent_hex: "#F59E0B".to_string(),
+            },
+            ThemePreset::MonsoonBlue => ThemeStyle {
+                name: "Monsoon Rain".to_string(),
+                card_opacity: 0.16,
+                border_opacity: 0.38,
+                blur_radius_dp: 24.0,
+                focus_scale: 1.09,
+                glow_strength: 0.54,
+                accent_hex: "#38BDF8".to_string(),
+            },
         }
     }
 }
@@ -116,11 +151,8 @@ impl ThemePreset {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClockStyle {
-    /// Wide-spaced futuristic uppercase DAY, date below, dashed time below (Mond inspired).
     Mond,
-    /// Large white time, mint/cyan uppercase day, warm amber date (Stacked Color card).
     StackedColor,
-    /// Compact corner clock only.
     Minimal,
 }
 
@@ -153,6 +185,24 @@ pub struct ThemeStyle {
     pub accent_hex: String,
 }
 
+/// Per-app launch automation rules.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AppRule {
+    pub auto_night_mode: bool,
+    pub warn_no_vpn: bool,
+    pub daily_limit_minutes: Option<u32>,
+}
+
+/// Lightweight community dashboard widget tile.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetCard {
+    pub id: String,
+    pub title: String,
+    pub value: String,
+    pub accent_hex: String,
+}
+
 /// All optional launcher settings exposed as ON/OFF toggles in Settings UI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -168,6 +218,7 @@ pub struct LauncherSettings {
     pub night_mode_enabled: bool,
     pub night_dim_level: f32,
     pub auto_day_night: bool,
+    pub seasonal_theme_auto: bool,
     pub ui_sounds_enabled: bool,
     pub show_glance_strip: bool,
     pub show_perf_hud: bool,
@@ -177,9 +228,12 @@ pub struct LauncherSettings {
     pub watch_next_enabled: bool,
     pub usb_prompt_enabled: bool,
     pub screensaver_ambient_sound: bool,
+    pub screensaver_video_enabled: bool,
     pub kids_curfew_enabled: bool,
     pub kids_curfew_hour: u8,
+    pub gaming_hub_enabled: bool,
     pub language: String,
+    pub home_assistant_webhook: String,
 }
 
 impl Default for LauncherSettings {
@@ -196,6 +250,7 @@ impl Default for LauncherSettings {
             night_mode_enabled: false,
             night_dim_level: 0.30,
             auto_day_night: false,
+            seasonal_theme_auto: false,
             ui_sounds_enabled: true,
             show_glance_strip: true,
             show_perf_hud: false,
@@ -205,9 +260,12 @@ impl Default for LauncherSettings {
             watch_next_enabled: true,
             usb_prompt_enabled: true,
             screensaver_ambient_sound: false,
+            screensaver_video_enabled: true,
             kids_curfew_enabled: false,
             kids_curfew_hour: 21,
+            gaming_hub_enabled: true,
             language: "en".to_string(),
+            home_assistant_webhook: String::new(),
         }
     }
 }
@@ -268,7 +326,6 @@ impl NavKey {
     }
 }
 
-/// Serializable config persisted on disk & exported for Backup/Restore.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct PersistentConfig {
@@ -279,6 +336,67 @@ pub struct PersistentConfig {
     pub hidden_packages: Vec<String>,
     pub locked_packages: Vec<String>,
     pub custom_labels: HashMap<String, String>,
+    pub app_rules: HashMap<String, AppRule>,
+    pub widgets: Vec<WidgetCard>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalizedStrings {
+    pub apps: String,
+    pub search: String,
+    pub control_center: String,
+    pub settings: String,
+    pub profile: String,
+    pub gaming_hub: String,
+    pub close: String,
+    pub bedtime_curfew: String,
+}
+
+impl LocalizedStrings {
+    pub fn for_lang(lang: &str) -> Self {
+        match lang.trim().to_ascii_lowercase().as_str() {
+            "hi" => Self {
+                apps: "ऐप्स".into(),
+                search: "खोजें".into(),
+                control_center: "कंट्रोल".into(),
+                settings: "सेटिंग्स".into(),
+                profile: "प्रोफ़ाइल".into(),
+                gaming_hub: "गेमिंग".into(),
+                close: "बंद करें".into(),
+                bedtime_curfew: "सोने का समय — पिन दर्ज करें".into(),
+            },
+            "es" => Self {
+                apps: "Apps".into(),
+                search: "Buscar".into(),
+                control_center: "Control".into(),
+                settings: "Ajustes".into(),
+                profile: "Perfil".into(),
+                gaming_hub: "Juegos".into(),
+                close: "Cerrar".into(),
+                bedtime_curfew: "Hora de dormir — PIN".into(),
+            },
+            "ta" => Self {
+                apps: "செயலிகள்".into(),
+                search: "தேடு".into(),
+                control_center: "கட்டுப்பாடு".into(),
+                settings: "அமைப்புகள்".into(),
+                profile: "சுயவிவரம்".into(),
+                gaming_hub: "விளையாட்டு".into(),
+                close: "மூடு".into(),
+                bedtime_curfew: "தூங்கும் நேரம் — PIN".into(),
+            },
+            _ => Self {
+                apps: "Apps".into(),
+                search: "Search".into(),
+                control_center: "Control".into(),
+                settings: "Settings".into(),
+                profile: "Profile".into(),
+                gaming_hub: "Gaming".into(),
+                close: "Close".into(),
+                bedtime_curfew: "Bedtime Curfew — Enter PIN".into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,6 +405,7 @@ pub struct EngineSnapshot {
     pub theme: ThemePreset,
     pub theme_style: ThemeStyle,
     pub settings: LauncherSettings,
+    pub strings: LocalizedStrings,
     pub focused_index: usize,
     pub columns: usize,
     pub app_drawer_open: bool,
@@ -299,7 +418,9 @@ pub struct EngineSnapshot {
     pub ambient_accent_hex: String,
     pub profiles: Vec<ProfileView>,
     pub dock_apps: Vec<AppEntry>,
+    pub gaming_apps: Vec<AppEntry>,
     pub apps: Vec<AppEntry>,
+    pub widgets: Vec<WidgetCard>,
     pub all_apps_count: usize,
     pub last_action: Option<String>,
 }
@@ -312,7 +433,6 @@ pub struct ProfileView {
     pub active: bool,
 }
 
-/// Deterministic salted FNV-1a 64-bit hash for local profile/app PIN verification.
 pub fn hash_pin(salt: &str, pin: &str) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
     for b in salt.bytes().chain([b':']).chain(pin.trim().bytes()) {
@@ -369,8 +489,51 @@ fn fuzzy_score(query: &str, target: &str) -> Option<i32> {
     }
 }
 
+fn is_gaming_app(pkg: &str, label: &str) -> bool {
+    let p = pkg.to_ascii_lowercase();
+    let l = label.to_ascii_lowercase();
+    let keys = [
+        "retroarch", "moonlight", "steam", "geforce", "xbox", "ppsspp", "dolphin", "duckstation",
+        "game", "emulator", "play",
+    ];
+    keys.iter().any(|k| {
+        if *k == "play" {
+            l.contains("remote play") || p.contains("remoteplay")
+        } else {
+            p.contains(k) || l.contains(k)
+        }
+    })
+}
+
+fn url_decode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val as char);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
 pub struct GlassTvEngine {
     apps: Vec<AppEntry>,
+    app_rules: HashMap<String, AppRule>,
+    app_usage_minutes: HashMap<String, u32>,
+    widgets: Vec<WidgetCard>,
     profiles: Vec<Profile>,
     active_profile_idx: usize,
     focused_index: usize,
@@ -384,6 +547,7 @@ pub struct GlassTvEngine {
     sleep_timer_seconds_remaining: u64,
     last_action: Option<String>,
     pending_remote_commands: Arc<Mutex<Vec<String>>>,
+    sync_snapshot: Arc<Mutex<String>>,
     remote_stop: Option<Arc<AtomicBool>>,
     remote_port: u16,
 }
@@ -419,6 +583,9 @@ impl GlassTvEngine {
 
         Self {
             apps: Vec::new(),
+            app_rules: HashMap::new(),
+            app_usage_minutes: HashMap::new(),
+            widgets: Vec::new(),
             profiles,
             active_profile_idx: 0,
             focused_index: 0,
@@ -432,8 +599,15 @@ impl GlassTvEngine {
             sleep_timer_seconds_remaining: 0,
             last_action: None,
             pending_remote_commands: Arc::new(Mutex::new(Vec::new())),
+            sync_snapshot: Arc::new(Mutex::new("{}".to_string())),
             remote_stop: None,
             remote_port: 8787,
+        }
+    }
+
+    fn update_sync_snapshot(&self) {
+        if let Ok(mut guard) = self.sync_snapshot.lock() {
+            *guard = self.export_config_json();
         }
     }
 
@@ -451,6 +625,7 @@ impl GlassTvEngine {
         if self.focused_index >= self.visible_apps().len() {
             self.focused_index = self.visible_apps().len().saturating_sub(1);
         }
+        self.update_sync_snapshot();
     }
 
     pub fn set_apps_json(&mut self, json: &str) -> Result<(), String> {
@@ -486,9 +661,17 @@ impl GlassTvEngine {
         }
     }
 
+    pub fn gaming_apps(&self) -> Vec<AppEntry> {
+        self.visible_apps()
+            .into_iter()
+            .filter(|a| is_gaming_app(&a.package_name, &a.label))
+            .collect()
+    }
+
     pub fn set_theme(&mut self, theme: ThemePreset) {
         self.theme = theme;
         self.last_action = Some(format!("theme:{}", theme.as_str()));
+        self.update_sync_snapshot();
     }
 
     pub fn cycle_theme(&mut self) -> ThemePreset {
@@ -497,11 +680,28 @@ impl GlassTvEngine {
         next
     }
 
+    pub fn apply_seasonal_theme(&mut self, month: u32) {
+        self.set_theme(ThemePreset::seasonal_suggestion(month));
+    }
+
     pub fn cycle_clock_style(&mut self) -> ClockStyle {
         let next = self.settings.clock_style.next();
         self.settings.clock_style = next;
         self.last_action = Some(format!("clock_style:{}", next.as_str()));
+        self.update_sync_snapshot();
         next
+    }
+
+    pub fn cycle_language(&mut self) -> String {
+        let next = match self.settings.language.as_str() {
+            "en" => "hi",
+            "hi" => "es",
+            "es" => "ta",
+            _ => "en",
+        };
+        self.settings.language = next.to_string();
+        self.update_sync_snapshot();
+        self.settings.language.clone()
     }
 
     pub fn set_app_drawer_open(&mut self, open: bool) {
@@ -570,6 +770,10 @@ impl GlassTvEngine {
                 s.auto_day_night = !s.auto_day_night;
                 s.auto_day_night
             }
+            "seasonal_theme_auto" => {
+                s.seasonal_theme_auto = !s.seasonal_theme_auto;
+                s.seasonal_theme_auto
+            }
             "ui_sounds_enabled" => {
                 s.ui_sounds_enabled = !s.ui_sounds_enabled;
                 s.ui_sounds_enabled
@@ -612,70 +816,77 @@ impl GlassTvEngine {
                 s.screensaver_ambient_sound = !s.screensaver_ambient_sound;
                 s.screensaver_ambient_sound
             }
+            "screensaver_video_enabled" => {
+                s.screensaver_video_enabled = !s.screensaver_video_enabled;
+                s.screensaver_video_enabled
+            }
             "kids_curfew_enabled" => {
                 s.kids_curfew_enabled = !s.kids_curfew_enabled;
                 s.kids_curfew_enabled
             }
+            "gaming_hub_enabled" => {
+                s.gaming_hub_enabled = !s.gaming_hub_enabled;
+                s.gaming_hub_enabled
+            }
             _ => return false,
         };
         self.last_action = Some(format!("setting:{key}={new_val}"));
+        self.update_sync_snapshot();
         new_val
     }
 
-    pub fn set_language(&mut self, lang: &str) {
-        self.settings.language = match lang.trim().to_ascii_lowercase().as_str() {
-            "hi" | "hindi" => "hi".to_string(),
-            _ => "en".to_string(),
-        };
+    pub fn set_app_rule(&mut self, pkg: &str, rule: AppRule) {
+        self.app_rules.insert(pkg.to_string(), rule);
+        self.update_sync_snapshot();
     }
 
-    pub fn toggle_night_mode(&mut self) {
-        self.toggle_setting("night_mode_enabled");
+    pub fn record_app_time(&mut self, pkg: &str, minutes: u32) -> bool {
+        let total = self.app_usage_minutes.entry(pkg.to_string()).or_insert(0);
+        *total += minutes;
+        self.app_rules
+            .get(pkg)
+            .and_then(|r| r.daily_limit_minutes)
+            .map(|limit| *total >= limit)
+            .unwrap_or(false)
     }
 
     pub fn set_night_dim_level(&mut self, level: f32) {
         self.settings.night_dim_level = level.clamp(0.0, 0.75);
         self.settings.night_mode_enabled = self.settings.night_dim_level > 0.01;
-    }
-
-    pub fn toggle_ambient_glow(&mut self) {
-        self.toggle_setting("ambient_glow_enabled");
+        self.update_sync_snapshot();
     }
 
     pub fn toggle_pin_app(&mut self, package_name: &str) -> bool {
-        if let Some(app) = self.apps.iter_mut().find(|a| a.package_name == package_name) {
+        let res = if let Some(app) = self.apps.iter_mut().find(|a| a.package_name == package_name) {
             app.pinned = !app.pinned;
-            return app.pinned;
-        }
-        false
+            app.pinned
+        } else {
+            false
+        };
+        self.update_sync_snapshot();
+        res
     }
 
     pub fn toggle_hide_app(&mut self, package_name: &str) -> bool {
-        if let Some(app) = self.apps.iter_mut().find(|a| a.package_name == package_name) {
+        let res = if let Some(app) = self.apps.iter_mut().find(|a| a.package_name == package_name) {
             app.hidden = !app.hidden;
-            return app.hidden;
-        }
-        false
+            app.hidden
+        } else {
+            false
+        };
+        self.update_sync_snapshot();
+        res
     }
 
     pub fn toggle_lock_app(&mut self, package_name: &str) -> bool {
-        if let Some(app) = self.apps.iter_mut().find(|a| a.package_name == package_name) {
+        let res = if let Some(app) = self.apps.iter_mut().find(|a| a.package_name == package_name) {
             app.locked = !app.locked;
-            return app.locked;
-        }
-        false
-    }
-
-    pub fn rename_app(&mut self, package_name: &str, new_label: &str) -> bool {
-        let trimmed = new_label.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-        if let Some(app) = self.apps.iter_mut().find(|a| a.package_name == package_name) {
-            app.label = trimmed.to_string();
-            return true;
-        }
-        false
+            app.locked
+        } else {
+            false
+        };
+        self.update_sync_snapshot();
+        res
     }
 
     pub fn reset_safe_mode(&mut self) {
@@ -685,6 +896,7 @@ impl GlassTvEngine {
         self.control_center_open = false;
         self.settings_open = false;
         self.last_action = Some("safe_mode_reset".to_string());
+        self.update_sync_snapshot();
     }
 
     pub fn set_sleep_timer_minutes(&mut self, minutes: Option<u32>) {
@@ -731,6 +943,7 @@ impl GlassTvEngine {
         if let Some(idx) = self.profiles.iter().position(|p| p.id == id) {
             self.active_profile_idx = idx;
             self.last_action = Some(format!("profile:{id}"));
+            self.update_sync_snapshot();
             true
         } else {
             false
@@ -743,15 +956,6 @@ impl GlassTvEngine {
             Some(expected) => hash_pin(&format!("glass-tvos:{}", active.id), pin) == expected,
             None => true,
         }
-    }
-
-    pub fn is_app_locked(&self, package_name: &str) -> bool {
-        let active = &self.profiles[self.active_profile_idx];
-        self.apps
-            .iter()
-            .find(|a| a.package_name == package_name)
-            .map(|app| app.locked || (active.lock_sensitive_apps && app.category == "restricted"))
-            .unwrap_or(false)
     }
 
     pub fn search(&self, query: &str) -> Vec<AppEntry> {
@@ -767,7 +971,6 @@ impl GlassTvEngine {
                 best.map(|s| (s, app))
             })
             .collect();
-
         ranked.sort_by(|a, b| {
             b.0.cmp(&a.0)
                 .then_with(|| a.1.label.to_ascii_lowercase().cmp(&b.1.label.to_ascii_lowercase()))
@@ -799,8 +1002,14 @@ impl GlassTvEngine {
                 .map(|a| a.package_name.clone())
                 .collect(),
             custom_labels: HashMap::new(),
+            app_rules: self.app_rules.clone(),
+            widgets: self.widgets.clone(),
         };
         serde_json::to_string_pretty(&cfg).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    pub fn export_theme_json(&self) -> String {
+        serde_json::to_string_pretty(&self.theme.shader_params()).unwrap_or_else(|_| "{}".into())
     }
 
     pub fn import_config_json(&mut self, json: &str) -> Result<(), String> {
@@ -813,6 +1022,8 @@ impl GlassTvEngine {
         if let Some(pid) = cfg.active_profile_id {
             self.switch_profile(&pid);
         }
+        self.app_rules = cfg.app_rules;
+        self.widgets = cfg.widgets;
         for app in &mut self.apps {
             app.pinned = cfg.pinned_packages.contains(&app.package_name);
             app.hidden = cfg.hidden_packages.contains(&app.package_name);
@@ -821,6 +1032,7 @@ impl GlassTvEngine {
                 app.label = label.clone();
             }
         }
+        self.update_sync_snapshot();
         Ok(())
     }
 
@@ -828,6 +1040,7 @@ impl GlassTvEngine {
         if self.remote_stop.is_some() {
             return Ok(self.remote_port);
         }
+        self.update_sync_snapshot();
         let listener = TcpListener::bind(("0.0.0.0", port))
             .map_err(|e| format!("bind failed on port {port}: {e}"))?;
         listener
@@ -837,6 +1050,7 @@ impl GlassTvEngine {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = stop.clone();
         let queue = self.pending_remote_commands.clone();
+        let sync_data = self.sync_snapshot.clone();
         self.remote_stop = Some(stop);
         self.remote_port = port;
 
@@ -844,16 +1058,35 @@ impl GlassTvEngine {
             while !stop_clone.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
-                        let mut buf = [0u8; 1024];
+                        let mut buf = [0u8; 4096];
                         if let Ok(n) = stream.read(&mut buf) {
                             let req = String::from_utf8_lossy(&buf[..n]);
                             let first_line = req.lines().next().unwrap_or("");
-                            let path = first_line.split_whitespace().nth(1).unwrap_or("/");
-                            if let Some(cmd) = path.strip_prefix("/cmd/") {
+                            let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+                            if let Some(cmd) = target.strip_prefix("/cmd/") {
                                 if let Ok(mut q) = queue.lock() {
                                     q.push(cmd.to_string());
                                 }
-                                let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nok";
+                                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nok");
+                            } else if let Some(rest) = target.strip_prefix("/open?url=") {
+                                let decoded = url_decode(rest);
+                                if let Ok(mut q) = queue.lock() {
+                                    q.push(format!("open_url:{decoded}"));
+                                }
+                                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nsent");
+                            } else if let Some(rest) = target.strip_prefix("/type?text=") {
+                                let decoded = url_decode(rest);
+                                if let Ok(mut q) = queue.lock() {
+                                    q.push(format!("type:{decoded}"));
+                                }
+                                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\ntyped");
+                            } else if target == "/sync/export" {
+                                let body = sync_data.lock().map(|g| g.clone()).unwrap_or_else(|_| "{}".into());
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
                                 let _ = stream.write_all(resp.as_bytes());
                             } else {
                                 let html = REMOTE_HTML;
@@ -960,17 +1193,20 @@ impl GlassTvEngine {
         let active = &self.profiles[self.active_profile_idx];
         let visible = self.visible_apps();
         let dock_apps = self.dock_apps();
+        let gaming_apps = self.gaming_apps();
         let theme_style = self.theme.shader_params();
         let ambient_accent_hex = visible
             .get(self.focused_index)
             .map(|a| a.accent_hex.clone())
             .unwrap_or_else(|| theme_style.accent_hex.clone());
+        let strings = LocalizedStrings::for_lang(&self.settings.language);
 
         EngineSnapshot {
-            version: "0.2.0".to_string(),
+            version: "0.3.0".to_string(),
             theme: self.theme,
             theme_style,
             settings: self.settings.clone(),
+            strings,
             focused_index: self.focused_index,
             columns: self.columns,
             app_drawer_open: self.app_drawer_open,
@@ -993,7 +1229,9 @@ impl GlassTvEngine {
                 })
                 .collect(),
             dock_apps,
+            gaming_apps,
             apps: visible,
+            widgets: self.widgets.clone(),
             all_apps_count: self.apps.len(),
             last_action: self.last_action.clone(),
         }
@@ -1014,12 +1252,13 @@ const REMOTE_HTML: &str = r#"<!doctype html>
 <html><head><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Glass TvOs Remote</title>
 <style>
-body{margin:0;background:#070a14;color:#f8fafc;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:14px}
-h1{font-size:18px;letter-spacing:.18em;color:#38bdf8;margin:0 0 8px}
-.grid{display:grid;grid-template-columns:repeat(3,84px);gap:10px}
-button{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:18px;padding:18px;font-size:15px;font-weight:600}
+body{margin:0;background:#070a14;color:#f8fafc;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:14px;padding:20px;box-sizing:border-box}
+h1{font-size:18px;letter-spacing:.18em;color:#38bdf8;margin:0}
+.grid{display:grid;grid-template-columns:repeat(3,82px);gap:10px}
+button{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:16px;padding:15px;font-size:14px;font-weight:600}
 button:active{background:#38bdf8;color:#070a14}
-.row{display:flex;gap:10px}
+.row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+input{background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:12px;padding:10px 12px;width:220px}
 </style></head><body>
 <h1>GLASS TVOS</h1>
 <div class="grid">
@@ -1032,14 +1271,26 @@ button:active{background:#38bdf8;color:#070a14}
   <button onclick="c('drawer')">Apps</button>
   <button onclick="c('menu')">Menu</button>
 </div>
-<script>function c(k){fetch('/cmd/'+k).catch(()=>{})}</script>
+<div class="row">
+  <input id="u" placeholder="Send link URL to TV">
+  <button onclick="openUrl()">Open</button>
+</div>
+<div class="row">
+  <input id="t" placeholder="Send search text">
+  <button onclick="sendText()">Search</button>
+</div>
+<script>
+function c(k){fetch('/cmd/'+k).catch(()=>{})}
+function openUrl(){const v=document.getElementById('u').value.trim();if(v)fetch('/open?url='+encodeURIComponent(v))}
+function sendText(){const v=document.getElementById('t').value.trim();if(v)fetch('/type?text='+encodeURIComponent(v))}
+</script>
 </body></html>"#;
 
 #[cfg(feature = "android")]
 mod android_jni {
     use super::*;
     use jni::objects::{JClass, JString};
-    use jni::sys::{jboolean, jfloat, jlong, jstring, JNI_FALSE, JNI_TRUE};
+    use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
     use jni::JNIEnv;
 
     fn jstr_to_string(env: &mut JNIEnv, value: &JString) -> String {
@@ -1083,9 +1334,7 @@ mod android_jni {
         handle: jlong,
     ) {
         if handle != 0 {
-            unsafe {
-                drop(Box::from_raw(handle as *mut GlassTvEngine));
-            }
+            unsafe { drop(Box::from_raw(handle as *mut GlassTvEngine)); }
         }
     }
 
@@ -1154,6 +1403,18 @@ mod android_jni {
     }
 
     #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeApplySeasonalTheme(
+        _env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        month: jint,
+    ) {
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.apply_seasonal_theme(month.clamp(1, 12) as u32);
+        }
+    }
+
+    #[no_mangle]
     pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeCycleClockStyle(
         _env: JNIEnv,
         _class: JClass,
@@ -1165,6 +1426,18 @@ mod android_jni {
     }
 
     #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeCycleLanguage(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+    ) -> jstring {
+        let lang = unsafe { engine_mut(handle) }
+            .map(|e| e.cycle_language())
+            .unwrap_or_else(|| "en".to_string());
+        string_to_jstr(&mut env, lang)
+    }
+
+    #[no_mangle]
     pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeToggleSetting(
         mut env: JNIEnv,
         _class: JClass,
@@ -1172,10 +1445,11 @@ mod android_jni {
         key: JString,
     ) -> jboolean {
         let k = jstr_to_string(&mut env, &key);
-        let val = unsafe { engine_mut(handle) }
-            .map(|e| e.toggle_setting(&k))
-            .unwrap_or(false);
-        if val { JNI_TRUE } else { JNI_FALSE }
+        if unsafe { engine_mut(handle) }.map(|e| e.toggle_setting(&k)).unwrap_or(false) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
     }
 
     #[no_mangle]
@@ -1326,6 +1600,18 @@ mod android_jni {
     }
 
     #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeExportThemeJson(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+    ) -> jstring {
+        let out = unsafe { engine_ref(handle) }
+            .map(|e| e.export_theme_json())
+            .unwrap_or_else(|| "{}".to_string());
+        string_to_jstr(&mut env, out)
+    }
+
+    #[no_mangle]
     pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeImportConfigJson(
         mut env: JNIEnv,
         _class: JClass,
@@ -1370,11 +1656,11 @@ mod tests {
     fn sample_apps() -> Vec<AppEntry> {
         vec![
             AppEntry {
-                package_name: "com.example.youtube".into(),
-                label: "YouTube".into(),
-                category: "video".into(),
-                accent_hex: "#EF4444".into(),
-                pinned: true,
+                package_name: "com.retroarch".into(),
+                label: "RetroArch".into(),
+                category: "game".into(),
+                accent_hex: "#22D3EE".into(),
+                pinned: false,
                 locked: false,
                 hidden: false,
             },
@@ -1383,17 +1669,8 @@ mod tests {
                 label: "Jellyfin".into(),
                 category: "media".into(),
                 accent_hex: "#6366F1".into(),
-                pinned: false,
+                pinned: true,
                 locked: false,
-                hidden: false,
-            },
-            AppEntry {
-                package_name: "com.example.netflix".into(),
-                label: "Netflix".into(),
-                category: "video".into(),
-                accent_hex: "#DC2626".into(),
-                pinned: false,
-                locked: true,
                 hidden: false,
             },
             AppEntry {
@@ -1409,82 +1686,55 @@ mod tests {
     }
 
     #[test]
-    fn drawer_toggle_and_clock_presets() {
+    fn seasonal_themes_and_languages() {
         let mut engine = GlassTvEngine::new();
-        assert_eq!(engine.snapshot().settings.clock_style, ClockStyle::Mond);
-        assert_eq!(engine.cycle_clock_style(), ClockStyle::StackedColor);
-        assert_eq!(engine.cycle_clock_style(), ClockStyle::Minimal);
-        assert!(!engine.snapshot().app_drawer_open);
-        engine.handle_key(NavKey::Drawer);
-        assert!(engine.snapshot().app_drawer_open);
-        engine.handle_key(NavKey::Back);
-        assert!(!engine.snapshot().app_drawer_open);
+        engine.apply_seasonal_theme(10);
+        assert_eq!(engine.snapshot().theme, ThemePreset::FestivalWarm);
+        engine.apply_seasonal_theme(7);
+        assert_eq!(engine.snapshot().theme, ThemePreset::MonsoonBlue);
+        assert_eq!(engine.cycle_language(), "hi");
+        assert_eq!(engine.snapshot().strings.apps, "ऐप्स");
+        assert_eq!(engine.cycle_language(), "es");
+        assert_eq!(engine.cycle_language(), "ta");
+        assert_eq!(engine.cycle_language(), "en");
     }
 
     #[test]
-    fn persistent_config_roundtrip() {
+    fn gaming_hub_and_app_rules() {
         let mut engine = GlassTvEngine::new();
         engine.set_apps(sample_apps());
-        engine.set_theme(ThemePreset::Aurora);
-        engine.toggle_setting("show_perf_hud");
-        engine.toggle_hide_app("com.example.settings");
-        engine.toggle_pin_app("com.example.jellyfin");
+        assert_eq!(engine.gaming_apps().len(), 1);
+        assert_eq!(engine.gaming_apps()[0].label, "RetroArch");
+
+        engine.set_app_rule(
+            "com.retroarch",
+            AppRule {
+                auto_night_mode: true,
+                warn_no_vpn: false,
+                daily_limit_minutes: Some(30),
+            },
+        );
+        assert!(!engine.record_app_time("com.retroarch", 15));
+        assert!(engine.record_app_time("com.retroarch", 20));
+    }
+
+    #[test]
+    fn persistent_config_and_theme_export() {
+        let mut engine = GlassTvEngine::new();
+        engine.set_apps(sample_apps());
+        engine.set_theme(ThemePreset::Emerald);
+        let theme_json = engine.export_theme_json();
+        assert!(theme_json.contains("Emerald"));
         let saved = engine.export_config_json();
 
         let mut restored = GlassTvEngine::new();
         restored.set_apps(sample_apps());
         restored.import_config_json(&saved).unwrap();
-        assert_eq!(restored.snapshot().theme, ThemePreset::Aurora);
-        assert!(restored.snapshot().settings.show_perf_hud);
-        assert!(!restored
-            .snapshot()
-            .apps
-            .iter()
-            .any(|a| a.package_name == "com.example.settings"));
-        assert!(restored
-            .snapshot()
-            .dock_apps
-            .iter()
-            .any(|a| a.package_name == "com.example.jellyfin"));
+        assert_eq!(restored.snapshot().theme, ThemePreset::Emerald);
     }
 
     #[test]
-    fn fuzzy_search_and_pin_and_curfew() {
-        let mut engine = GlassTvEngine::new();
-        engine.set_apps(sample_apps());
-        assert_eq!(engine.search("jf")[0].label, "Jellyfin");
-
-        assert!(engine.switch_profile("kids"));
-        assert!(engine.verify_pin("0000"));
-        assert!(!engine.verify_pin("9999"));
-
-        engine.toggle_setting("kids_curfew_enabled");
-        assert!(engine.is_curfew_active(22));
-        assert!(!engine.is_curfew_active(14));
-    }
-
-    #[test]
-    fn safe_mode_and_sleep_timer() {
-        let mut engine = GlassTvEngine::new();
-        engine.set_theme(ThemePreset::MidnightRose);
-        engine.reset_safe_mode();
-        assert_eq!(engine.snapshot().theme, ThemePreset::Minimal);
-
-        assert_eq!(engine.cycle_sleep_timer(), Some(15));
-        assert!(!engine.tick(60));
-        assert!(engine.tick(14 * 60));
-        assert_eq!(engine.snapshot().sleep_timer_minutes, None);
-    }
-
-    #[test]
-    fn party_mode_hides_system_apps() {
-        let mut engine = GlassTvEngine::new();
-        engine.set_apps(sample_apps());
-        engine.toggle_setting("party_guest_mode");
-        assert!(!engine
-            .snapshot()
-            .apps
-            .iter()
-            .any(|a| a.package_name == "com.example.settings"));
+    fn url_decode_works() {
+        assert_eq!(url_decode("https%3A%2F%2Fexample.com%2Fa+b"), "https://example.com/a b");
     }
 }

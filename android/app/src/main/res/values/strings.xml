@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Glass TvOs</string>
     <string name="screensaver_name">Glass TvOs Ambient</string>
+    <string name="accessibility_service_desc">Optional Home-button remap helper for Google TV and Fire OS sticks to launch Glass TvOs.</string>
 </resources>
