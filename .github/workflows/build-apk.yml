@@ -3,9 +3,13 @@ name: Build Glass TvOs APK
 on:
   push:
     branches: ["main"]
+    tags: ["v*"]
   pull_request:
     branches: ["main"]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -70,3 +74,15 @@ jobs:
           name: GlassTvOs-debug-apk
           path: GlassTvOs-debug.apk
           retention-days: 30
+
+      - name: Attach APK to GitHub Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || 'v0.1.0' }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" GlassTvOs-debug.apk --clobber
+          else
+            gh release create "$TAG" GlassTvOs-debug.apk --title "Glass TvOs $TAG" --generate-notes
+          fi
