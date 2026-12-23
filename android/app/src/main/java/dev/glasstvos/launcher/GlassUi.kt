@@ -238,7 +238,7 @@ object GlassUi {
      */
     fun createBlurredBackdrop(source: Bitmap, targetWidth: Int = 240, targetHeight: Int = 135, radius: Int = 10): Bitmap {
         val scaled = Bitmap.createScaledBitmap(source, targetWidth, targetHeight, true)
-        return fastBoxBlur(scaled, radius, passes = 3)
+        return fastBoxBlur(scaled, radius, passes = 3, recycleSrc = (scaled !== source))
     }
 
     fun loadBlurredResource(context: Context, resId: Int, radius: Int = 10): Bitmap? {
@@ -253,7 +253,7 @@ object GlassUi {
         }
     }
 
-    private fun fastBoxBlur(src: Bitmap, radius: Int, passes: Int): Bitmap {
+    private fun fastBoxBlur(src: Bitmap, radius: Int, passes: Int, recycleSrc: Boolean = true): Bitmap {
         val w = src.width
         val h = src.height
         val pix = IntArray(w * h)
@@ -300,7 +300,7 @@ object GlassUi {
 
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         out.setPixels(pix, 0, w, 0, 0, w, h)
-        if (src !== out) src.recycle()
+        if (recycleSrc && src !== out && !src.isRecycled) src.recycle()
         return out
     }
 

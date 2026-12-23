@@ -23,7 +23,7 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Dedicated full-screen tvOS-style two-pane Settings screen (v1.1.0).
+ * Dedicated full-screen tvOS-style two-pane Settings screen (v1.2.0).
  * Uses 960x540 design-grid scaling, cross-version pre-blurred wallpaper backdrop,
  * animated pill switches, dynamic theme accents, and direct Android TV OS Settings access.
  */
@@ -405,7 +405,7 @@ class SettingsActivity : Activity() {
                     saveConfig()
                     Toast.makeText(this, "Saved to ${configFile.absolutePath}", Toast.LENGTH_LONG).show()
                 }
-                addActionRow(R.drawable.ic_sync, "Version", "Glass TvOs v1.1.0 • Rust Core + Liquid Glass Android TV UI", "v1.1.0") {}
+                addActionRow(R.drawable.ic_sync, "Version", "Glass TvOs v1.2.0 • Rust Core + Liquid Glass Android TV UI", "v1.2.0") {}
             }
         }
     }

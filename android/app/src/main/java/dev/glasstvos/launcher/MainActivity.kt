@@ -23,6 +23,7 @@ import android.os.Looper
 import android.os.StatFs
 import android.provider.Settings
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.KeyEvent
@@ -54,11 +55,11 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Glass TvOs v1.1.0 — Polished tvOS-inspired Android TV launcher backed by Rust core.
- * Key fixes: 960x540 design-grid scaling, pre-blurred cross-version frosted glass backdrop
- * (Android 7–14+), unclipped zoom/shadow cards with bringToFront(), crisp white tvOS focus
- * halos, smart streaming-app dock ordering, D-pad focus handoff/trapping, non-overflowing
- * scrollable Control Center, and custom Liquid Glass modals + 4-digit PIN keypad.
+ * Glass TvOs v1.2.0 — Polished tvOS-inspired Android TV launcher backed by Rust core.
+ * Includes 960x540 design-grid scaling, cross-version pre-blurred glass backdrop,
+ * unclipped focus zoom + bringToFront(), crisp white tvOS halos, floating Dock tooltip,
+ * tactile press-dip launch animations, strict D-pad focus trapping, Watch Next progress
+ * metadata, real RAM cleanup, Control Center focus retention, and Liquid Glass modals.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -68,8 +69,10 @@ class MainActivity : AppCompatActivity() {
     private val bannerCache = mutableMapOf<String, Drawable>()
     private val colorCache = mutableMapOf<String, Int>()
     private val launchIntents = mutableMapOf<String, Intent>()
+    @Volatile private var cachedWatchNext: List<WatchNextItem> = emptyList()
 
     private lateinit var rootLayout: FrameLayout
+    private lateinit var homeLayer: FrameLayout
     private lateinit var wallpaperView: ImageView
     private lateinit var blurredWallpaperView: ImageView
     private lateinit var ambientGlow: View
@@ -94,6 +97,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var topShelfSub: TextView
     private lateinit var topShelfIcon: ImageView
 
+    private lateinit var dockTooltip: TextView
+    private val hideDockTooltipRunnable = Runnable {
+        dockTooltip.animate().cancel()
+        dockTooltip.animate().alpha(0f).setDuration(110).withEndAction {
+            dockTooltip.visibility = View.GONE
+        }.start()
+    }
     private lateinit var dockContainer: LinearLayout
     private var dockDrawerButton: View? = null
     private lateinit var navLineBar: View
@@ -105,6 +115,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var controlCenterBackdrop: FrameLayout
     private lateinit var controlCenterPanel: LinearLayout
     private var firstCcFocusView: View? = null
+    private var lastFocusedCcIdx: Int = 0
+    private val ccTileViews = mutableMapOf<Int, View>()
 
     private lateinit var profileOverlay: FrameLayout
     private lateinit var modalBackdrop: FrameLayout
@@ -210,6 +222,7 @@ class MainActivity : AppCompatActivity() {
         try { unregisterReceiver(usbEventReceiver) } catch (_: Exception) {}
         saveConfigToDisk()
         uiHandler.removeCallbacks(tickRunnable)
+        uiHandler.removeCallbacks(hideDockTooltipRunnable)
         if (nativeHandle != 0L) {
             NativeBridge.nativeDestroy(nativeHandle)
             nativeHandle = 0L
@@ -307,7 +320,7 @@ class MainActivity : AppCompatActivity() {
         }
         rootLayout.addView(drawerDimScrim, FrameLayout.LayoutParams(-1, -1))
 
-        val homeLayer = FrameLayout(this)
+        homeLayer = FrameLayout(this)
         disableClipping(homeLayer)
 
         // Minimal tvOS 26/27 Status Top Bar
@@ -486,6 +499,19 @@ class MainActivity : AppCompatActivity() {
         }
         disableClipping(dockContainer)
         rootLayout.addView(dockContainer, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = u(18) })
+
+        // Floating Dock App Name Tooltip Pill (appears smoothly above focused dock icon)
+        dockTooltip = TextView(this).apply {
+            textSize = sp(11.5f)
+            typeface = uiFontBold
+            setTextColor(Color.WHITE)
+            background = GlassUi.glassPanel(this@MainActivity, 0.62f, 0.28f, 12f, "#0A101E")
+            setPadding(u(13), u(5), u(13), u(5))
+            alpha = 0f
+            visibility = View.GONE
+            elevation = u(16).toFloat()
+        }
+        rootLayout.addView(dockTooltip, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = u(118) })
 
         // iPhone-style Wide Pill Nav Bar (Dock morphs into this when App Drawer opens)
         navLineBar = View(this).apply {
@@ -791,6 +817,35 @@ class MainActivity : AppCompatActivity() {
         val showShelf = settings.optBoolean("show_top_shelf", false)
 
         topShelfCard.visibility = if (showShelf && !drawerOpen) View.VISIBLE else View.GONE
+        if (showShelf && !drawerOpen && !ccOpen && !modalOpen) {
+            thread {
+                val items = WatchNextHelper.queryItems(this, 6)
+                runOnUiThread {
+                    if (isDestroyed || isFinishing) return@runOnUiThread
+                    cachedWatchNext = items
+                    val first = items.firstOrNull()
+                    if (first != null) {
+                        topShelfTitle.text = first.title
+                        val parts = mutableListOf<String>()
+                        if (first.episodeBadge.isNotEmpty()) parts.add(first.episodeBadge)
+                        if (first.progressPercent > 0) parts.add("${first.progressPercent}% watched")
+                        topShelfSub.text = if (parts.isNotEmpty()) parts.joinToString("  •  ") else "Press OK to resume"
+                    } else {
+                        topShelfTitle.text = "Continue Watching"
+                        topShelfSub.text = "Press OK to open Watch Next"
+                    }
+                }
+            }
+        }
+
+        // Strict D-pad focus trapping so focus never leaks behind open overlays!
+        val overlayBlocksHome = drawerOpen || ccOpen || modalOpen
+        homeLayer.descendantFocusability = if (overlayBlocksHome) ViewGroup.FOCUS_BLOCK_DESCENDANTS else ViewGroup.FOCUS_AFTER_DESCENDANTS
+        dockContainer.descendantFocusability = if (overlayBlocksHome) ViewGroup.FOCUS_BLOCK_DESCENDANTS else ViewGroup.FOCUS_AFTER_DESCENDANTS
+        drawerOverlay.descendantFocusability = if (ccOpen || modalOpen) ViewGroup.FOCUS_BLOCK_DESCENDANTS else ViewGroup.FOCUS_AFTER_DESCENDANTS
+        if (overlayBlocksHome) {
+            hideDockTooltipNow()
+        }
 
         ambientGlow.visibility = if (glowOn) View.VISIBLE else View.GONE
         if (glowOn) {
@@ -805,12 +860,19 @@ class MainActivity : AppCompatActivity() {
 
         // Cross-version smooth blurred wallpaper crossfade (Android 7 to 14+)
         val needBlur = drawerOpen || ccOpen || modalOpen
+        blurredWallpaperView.animate().cancel()
         blurredWallpaperView.animate().alpha(if (needBlur) 1f else 0f).setDuration(240).start()
+        heroClockContainer.animate().cancel()
         heroClockContainer.animate().alpha(if (drawerOpen) 0.14f else 1f).setDuration(220).start()
 
         if (!settings.optBoolean("auto_day_night", false)) {
             nightOverlay.alpha = if (nightOn) (nightLevel * 0.44f).coerceIn(0f, 0.42f) else 0f
         }
+
+        drawerOverlay.animate().cancel()
+        drawerDimScrim.animate().cancel()
+        navLineBar.animate().cancel()
+        dockContainer.animate().cancel()
 
         if (drawerOpen) {
             drawerOverlay.visibility = View.VISIBLE
@@ -837,10 +899,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        controlCenterBackdrop.animate().cancel()
         if (ccOpen) {
             controlCenterBackdrop.visibility = View.VISIBLE
             controlCenterBackdrop.animate().alpha(1f).setDuration(180).start()
-            renderControlCenter()
+            renderControlCenter(preserveFocus = true)
         } else {
             controlCenterBackdrop.animate().alpha(0f).setDuration(150).withEndAction { controlCenterBackdrop.visibility = View.GONE }.start()
         }
@@ -848,10 +911,32 @@ class MainActivity : AppCompatActivity() {
         updateClockAndHud()
     }
 
+    private fun showDockTooltip(label: String) {
+        uiHandler.removeCallbacks(hideDockTooltipRunnable)
+        dockTooltip.animate().cancel()
+        dockTooltip.text = label
+        dockTooltip.visibility = View.VISIBLE
+        dockTooltip.animate().alpha(1f).setDuration(130).start()
+    }
+
+    private fun scheduleHideDockTooltip() {
+        uiHandler.removeCallbacks(hideDockTooltipRunnable)
+        uiHandler.postDelayed(hideDockTooltipRunnable, 70)
+    }
+
+    private fun hideDockTooltipNow() {
+        uiHandler.removeCallbacks(hideDockTooltipRunnable)
+        dockTooltip.animate().cancel()
+        dockTooltip.alpha = 0f
+        dockTooltip.visibility = View.GONE
+    }
+
     private fun toggleAppDrawer() = setAppDrawerOpen(!currentState.optBoolean("app_drawer_open", false))
 
     private fun toggleControlCenter() {
         if (nativeHandle == 0L) return
+        val wasOpen = currentState.optBoolean("control_center_open", false)
+        if (!wasOpen) lastFocusedCcIdx = 0
         NativeBridge.nativeHandleKey(nativeHandle, "menu")
         refreshStateFromRust()
         if (currentState.optBoolean("control_center_open", false)) {
@@ -937,7 +1022,12 @@ class MainActivity : AppCompatActivity() {
             wrap.addView(halo, FrameLayout.LayoutParams(-1, -1))
 
             wrap.setOnFocusChangeListener { v, hasFocus ->
-                if (hasFocus) v.bringToFront()
+                if (hasFocus) {
+                    v.bringToFront()
+                    showDockTooltip(label)
+                } else {
+                    scheduleHideDockTooltip()
+                }
                 v.animate()
                     .scaleX(if (hasFocus) 1.24f else 1f)
                     .scaleY(if (hasFocus) 1.24f else 1f)
@@ -950,7 +1040,13 @@ class MainActivity : AppCompatActivity() {
                 halo.animate().alpha(if (hasFocus) 1f else 0f).setDuration(140).start()
                 v.elevation = if (hasFocus) u(16).toFloat() else 0f
             }
-            wrap.setOnClickListener { playUiSound(); launchAppWithChecks(pkg, label) }
+            wrap.setOnClickListener { v ->
+                playUiSound()
+                v.animate().scaleX(1.06f).scaleY(1.06f).setDuration(75).withEndAction {
+                    v.animate().scaleX(1.24f).scaleY(1.24f).setDuration(90).start()
+                    launchAppWithChecks(pkg, label)
+                }.start()
+            }
             wrap.setOnLongClickListener { showAppManagerModal(pkg, label); true }
             dockContainer.addView(wrap)
         }
@@ -973,7 +1069,12 @@ class MainActivity : AppCompatActivity() {
             addView(gridIcon)
             setOnClickListener { playUiSound(); setAppDrawerOpen(true) }
             setOnFocusChangeListener { v, hasFocus ->
-                if (hasFocus) v.bringToFront()
+                if (hasFocus) {
+                    v.bringToFront()
+                    showDockTooltip("All Apps")
+                } else {
+                    scheduleHideDockTooltip()
+                }
                 v.animate().scaleX(if (hasFocus) 1.22f else 1f).scaleY(if (hasFocus) 1.22f else 1f)
                     .translationY(if (hasFocus) -u(10).toFloat() else 0f).setDuration(160).start()
                 v.background = if (hasFocus) GlassUi.solidRounded(this@MainActivity, Color.WHITE, 14f)
@@ -1112,7 +1213,13 @@ class MainActivity : AppCompatActivity() {
                 title.alpha = if (hasFocus) 1f else 0.72f
                 title.setTextColor(if (hasFocus) Color.WHITE else Color.parseColor("#CBD5E1"))
             }
-            card.setOnClickListener { playUiSound(); launchAppWithChecks(pkg, label) }
+            card.setOnClickListener { v ->
+                playUiSound()
+                v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(75).withEndAction {
+                    v.animate().scaleX(focusScale).scaleY(focusScale).setDuration(90).start()
+                    launchAppWithChecks(pkg, label)
+                }.start()
+            }
             card.setOnLongClickListener { showAppManagerModal(pkg, label); true }
 
             wrap.addView(card, LinearLayout.LayoutParams(-1, if (senior) u(124) else u(108)))
@@ -1129,9 +1236,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Compact, scrollable tvOS-style 2-column Control Center guaranteed to fit 960x540 TV height. */
-    private fun renderControlCenter() {
+    private fun renderControlCenter(preserveFocus: Boolean = false) {
         controlCenterPanel.removeAllViews()
         firstCcFocusView = null
+        ccTileViews.clear()
         val settings = currentState.optJSONObject("settings") ?: JSONObject()
         val theme = currentState.optJSONObject("theme_style")?.optString("name", "Glass") ?: "Glass"
         val clockStyle = settings.optString("clock_style", "mond").replace("_", " ").uppercase(Locale.getDefault())
@@ -1160,12 +1268,38 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
                 background = GlassUi.glassPanel(this@MainActivity, 0.30f, 0.22f, 14f, "#1E293B")
                 setPadding(u(11), u(8), u(11), u(8))
+                isFocusable = true; isClickable = true
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(8) }
+                setOnClickListener {
+                    playUiSound()
+                    val pi = NowPlayingState.contentIntent
+                    if (pi != null) {
+                        try { pi.send() } catch (_: Exception) {}
+                    } else if (NowPlayingState.packageName.isNotEmpty()) {
+                        packageManager.getLaunchIntentForPackage(NowPlayingState.packageName)?.let {
+                            try { startActivity(it) } catch (_: Exception) {}
+                        }
+                    }
+                }
+                setOnFocusChangeListener { v, hasFocus ->
+                    v.background = if (hasFocus) GlassUi.glassPanel(this@MainActivity, 0.48f, 0.85f, 14f, "#1E293B", "#FFFFFF", 1.8f)
+                    else GlassUi.glassPanel(this@MainActivity, 0.30f, 0.22f, 14f, "#1E293B")
+                }
             }
             np.addView(GlassUi.tintedIcon(this, R.drawable.ic_play, accentColor(), 16))
-            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(u(10), 0, 0, 0) }
-            col.addView(TextView(this).apply { text = NowPlayingState.title; textSize = sp(11.5f); typeface = uiFontBold; setTextColor(Color.WHITE); maxLines = 1 })
-            col.addView(TextView(this).apply { text = NowPlayingState.artist.ifBlank { "Now Playing" }; textSize = sp(9.5f); typeface = uiFont; setTextColor(Color.parseColor("#94A3B8")); maxLines = 1 })
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(u(10), 0, 0, 0)
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            }
+            col.addView(TextView(this).apply {
+                text = NowPlayingState.title; textSize = sp(11.5f); typeface = uiFontBold; setTextColor(Color.WHITE)
+                maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+            })
+            col.addView(TextView(this).apply {
+                text = NowPlayingState.artist.ifBlank { "Tap to open player" }; textSize = sp(9.5f); typeface = uiFont; setTextColor(Color.parseColor("#94A3B8"))
+                maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+            })
             np.addView(col)
             controlCenterPanel.addView(np)
         }
@@ -1187,8 +1321,21 @@ class MainActivity : AppCompatActivity() {
         addCcTile(tileGrid, 4, R.drawable.ic_timer, "Sleep Timer", sleepLabel, sleepRem > 0) {
             NativeBridge.nativeCycleSleepTimer(nativeHandle); refreshStateFromRust()
         }
-        addCcTile(tileGrid, 5, R.drawable.ic_memory, "Memory", "$usedPct% used", false) {
-            Toast.makeText(this, "RAM: $usedPct% used", Toast.LENGTH_SHORT).show()
+        addCcTile(tileGrid, 5, R.drawable.ic_memory, "Memory", "$usedPct% • Clean", false) {
+            val before = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.availMem
+            try {
+                val installed = packageManager.getInstalledApplications(0)
+                installed.forEach { appInfo ->
+                    if (appInfo.packageName != packageName && appInfo.packageName != NowPlayingState.packageName) {
+                        am.killBackgroundProcesses(appInfo.packageName)
+                    }
+                }
+            } catch (_: Exception) {}
+            System.gc()
+            val after = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.availMem
+            val freedMb = ((after - before) / (1024 * 1024)).coerceAtLeast(0L)
+            Toast.makeText(this, if (freedMb > 0) "Cleaned background apps (~${freedMb} MB freed)" else "Memory optimized", Toast.LENGTH_SHORT).show()
+            renderControlCenter(preserveFocus = true)
         }
         addCcTile(tileGrid, 6, R.drawable.ic_qr, "Phone Remote", "Show QR", settings.optBoolean("qr_remote_enabled", false)) {
             toggleControlCenter(); showQrRemoteModal()
@@ -1239,6 +1386,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
         controlCenterPanel.addView(osBtn)
+        if (preserveFocus) {
+            val target = ccTileViews[lastFocusedCcIdx] ?: firstCcFocusView
+            controlCenterPanel.post { target?.requestFocus() }
+        }
     }
 
     private fun addCcTile(grid: GridLayout, idx: Int, iconRes: Int, title: String, sub: String, active: Boolean, onClick: () -> Unit): View {
@@ -1265,8 +1416,13 @@ class MainActivity : AppCompatActivity() {
         col.addView(tView); col.addView(sView)
         tile.addView(iconCircle); tile.addView(col)
 
-        tile.setOnClickListener { playUiSound(); onClick() }
+        tile.setOnClickListener {
+            lastFocusedCcIdx = idx
+            playUiSound()
+            onClick()
+        }
         tile.setOnFocusChangeListener { v, hasFocus ->
+            if (hasFocus) lastFocusedCcIdx = idx
             v.animate().scaleX(if (hasFocus) 1.04f else 1f).scaleY(if (hasFocus) 1.04f else 1f).setDuration(120).start()
             if (hasFocus) {
                 v.background = GlassUi.solidRounded(this@MainActivity, Color.WHITE, 14f)
@@ -1290,6 +1446,7 @@ class MainActivity : AppCompatActivity() {
             setMargins(u(3), u(3), u(3), u(3))
         }
         grid.addView(tile, lp)
+        ccTileViews[idx] = tile
         return tile
     }
 
@@ -1506,7 +1663,12 @@ class MainActivity : AppCompatActivity() {
                 inner.addView(modalRow("Close") { hideModal() })
             } else {
                 items.forEach { item ->
-                    inner.addView(modalRow(item.title, R.drawable.ic_play, item.description) {
+                    val meta = mutableListOf<String>()
+                    if (item.episodeBadge.isNotEmpty()) meta.add(item.episodeBadge)
+                    if (item.progressPercent > 0) meta.add("${item.progressPercent}% watched")
+                    if (item.description.isNotBlank()) meta.add(item.description)
+                    val sub = meta.joinToString("  •  ").ifBlank { null }
+                    inner.addView(modalRow(item.title, R.drawable.ic_play, sub) {
                         hideModal()
                         if (item.intentUri.isNotBlank()) try { startActivity(Intent.parseUri(item.intentUri, Intent.URI_INTENT_SCHEME)) } catch (_: Exception) {}
                     })
@@ -1738,7 +1900,9 @@ class MainActivity : AppCompatActivity() {
                 wallpaperView.setImageBitmap(bmp)
                 thread {
                     val blurred = GlassUi.createBlurredBackdrop(bmp, 240, 135, 12)
-                    runOnUiThread { blurredWallpaperView.setImageBitmap(blurred) }
+                    runOnUiThread {
+                        if (!isDestroyed && !isFinishing) blurredWallpaperView.setImageBitmap(blurred)
+                    }
                 }
             }
         } catch (_: Exception) {}

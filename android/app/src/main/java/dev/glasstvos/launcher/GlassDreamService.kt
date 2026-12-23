@@ -1,6 +1,7 @@
 package dev.glasstvos.launcher
 
 import android.animation.ValueAnimator
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -28,33 +29,60 @@ import kotlin.random.Random
 
 class GlassDreamService : DreamService() {
     private val handler = Handler(Looper.getMainLooper())
+    private var clockColumn: LinearLayout? = null
     private var dayText: TextView? = null
     private var dateText: TextView? = null
     private var timeText: TextView? = null
     private var glowView: View? = null
     private var videoView: VideoView? = null
+    private var fallbackWallpaper: ImageView? = null
     private var animator: ValueAnimator? = null
+    private var shiftStep = 0
     @Volatile private var ambientRunning = false
 
     private val tickRunnable = object : Runnable {
         override fun run() {
             val now = Date()
-            dayText?.text = SimpleDateFormat("EEEE", Locale.getDefault()).format(now).uppercase(Locale.getDefault())
-            dateText?.text = SimpleDateFormat("MMMM d, yyyy", Locale.getDefault()).format(now).uppercase(Locale.getDefault())
-            timeText?.text = "- ${SimpleDateFormat("hh:mm a", Locale.getDefault()).format(now)} -"
-            handler.postDelayed(this, 10_000L)
+            val settings = readSettingsJson()
+            val use24 = settings.optBoolean("use_24h_clock", false)
+            val clockStyle = settings.optString("clock_style", "mond")
+            val timeFmt = if (use24) "HH:mm" else "hh:mm a"
+
+            val dayStr = SimpleDateFormat("EEEE", Locale.getDefault()).format(now).uppercase(Locale.getDefault())
+            val fullDate = SimpleDateFormat("MMMM d, yyyy", Locale.getDefault()).format(now).uppercase(Locale.getDefault())
+            val shortDate = SimpleDateFormat("d MMMM", Locale.getDefault()).format(now).uppercase(Locale.getDefault())
+            val compactTime = SimpleDateFormat(if (use24) "HH:mm" else "h:mm", Locale.getDefault()).format(now)
+
+            if (clockStyle == "stacked_color") {
+                dayText?.text = compactTime
+                dateText?.text = dayStr
+                timeText?.text = shortDate
+            } else {
+                dayText?.text = dayStr
+                dateText?.text = fullDate
+                timeText?.text = "- ${SimpleDateFormat(timeFmt, Locale.getDefault()).format(now)} -"
+            }
+
+            // Subtle OLED burn-in protection drift every ~30s
+            shiftStep = (shiftStep + 1) % 12
+            val dx = listOf(0, 8, 14, 10, 4, -6, -12, -14, -8, -2, 6, 12)[shiftStep]
+            val dy = listOf(0, -4, 4, 10, 8, 4, -6, -10, -6, 2, 8, -2)[shiftStep]
+            clockColumn?.animate()
+                ?.translationX(GlassUi.u(this@GlassDreamService, dx).toFloat())
+                ?.translationY(GlassUi.u(this@GlassDreamService, dy).toFloat())
+                ?.setDuration(2400L)
+                ?.start()
+
+            handler.postDelayed(this, 30_000L)
         }
     }
 
-    private fun readSetting(key: String, fallback: Boolean): Boolean {
-        return try {
-            val file = File(filesDir, "glass_tvos_config.json")
-            if (!file.exists()) return fallback
-            val settings = JSONObject(file.readText()).optJSONObject("settings") ?: return fallback
-            settings.optBoolean(key, fallback)
-        } catch (_: Exception) {
-            fallback
-        }
+    private fun readSettingsJson(): JSONObject = try {
+        val file = File(filesDir, "glass_tvos_config.json")
+        if (!file.exists()) JSONObject()
+        else JSONObject(file.readText()).optJSONObject("settings") ?: JSONObject()
+    } catch (_: Exception) {
+        JSONObject()
     }
 
     override fun onAttachedToWindow() {
@@ -63,36 +91,51 @@ class GlassDreamService : DreamService() {
         isFullscreen = true
         isScreenBright = false
 
-        val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#04060D"))
+        val settings = readSettingsJson()
+        val clockStyle = settings.optString("clock_style", "mond")
+
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#04060D")) }
+
+        val wp = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            alpha = 0.86f
+            val customWp = File(filesDir, "custom_wallpaper.png")
+            if (customWp.exists()) {
+                val bmp = try { BitmapFactory.decodeFile(customWp.absolutePath) } catch (_: Exception) { null }
+                if (bmp != null) setImageBitmap(bmp) else setImageResource(R.drawable.bg_glass_wallpaper)
+            } else {
+                setImageResource(R.drawable.bg_glass_wallpaper)
+            }
         }
+        fallbackWallpaper = wp
+        root.addView(wp, FrameLayout.LayoutParams(-1, -1))
 
         val aerialFile = File(filesDir, "aerial.mp4")
-        if (readSetting("screensaver_video_enabled", true) && aerialFile.exists()) {
+        if (settings.optBoolean("screensaver_video_enabled", true) && aerialFile.exists()) {
             val vv = VideoView(this).apply {
                 setVideoURI(Uri.fromFile(aerialFile))
                 setOnPreparedListener { mp ->
                     mp.isLooping = true
                     mp.setVolume(0f, 0f)
+                    wp.animate().alpha(0f).setDuration(400).start()
                     start()
+                }
+                setOnErrorListener { _, _, _ ->
+                    // Gracefully keep wallpaper instead of showing an ugly system error popup
+                    visibility = View.GONE
+                    wp.alpha = 0.86f
+                    true
                 }
             }
             videoView = vv
             root.addView(vv, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
-        } else {
-            val wallpaper = ImageView(this).apply {
-                setImageResource(R.drawable.bg_glass_wallpaper)
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                alpha = 0.85f
-            }
-            root.addView(wallpaper, FrameLayout.LayoutParams(-1, -1))
         }
 
         val glow = View(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 gradientType = GradientDrawable.RADIAL_GRADIENT
-                gradientRadius = 640f
+                gradientRadius = GlassUi.u(this@GlassDreamService, 340).toFloat()
                 colors = intArrayOf(
                     Color.parseColor("#3338BDF8"),
                     Color.parseColor("#11818CF8"),
@@ -101,55 +144,68 @@ class GlassDreamService : DreamService() {
             }
         }
         glowView = glow
-        root.addView(glow, FrameLayout.LayoutParams(900, 900, Gravity.CENTER))
+        root.addView(glow, FrameLayout.LayoutParams(GlassUi.u(this, 620), GlassUi.u(this, 620), Gravity.CENTER))
 
         val displayFont = try {
             Typeface.createFromAsset(assets, "fonts/display_mond.ttf")
         } catch (_: Exception) {
             Typeface.create("sans-serif-thin", Typeface.NORMAL)
         }
+        val customUploaded = File(filesDir, "custom_uploaded.ttf")
         val uiFont = try {
-            Typeface.createFromAsset(assets, "fonts/custom.ttf")
+            if (customUploaded.exists()) Typeface.createFromFile(customUploaded)
+            else Typeface.createFromAsset(assets, "fonts/custom.ttf")
         } catch (_: Exception) {
             Typeface.create("sans-serif-light", Typeface.NORMAL)
         }
+        val uiBold = Typeface.create(uiFont, Typeface.BOLD)
 
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(48, 32, 48, 32)
+            if (clockStyle == "stacked_color") {
+                background = GlassUi.glassPanel(this@GlassDreamService, 0.50f, 0.24f, 26f, "#0D1322")
+                setPadding(GlassUi.u(this@GlassDreamService, 44), GlassUi.u(this@GlassDreamService, 24), GlassUi.u(this@GlassDreamService, 44), GlassUi.u(this@GlassDreamService, 24))
+            } else {
+                setPadding(GlassUi.u(this@GlassDreamService, 28), GlassUi.u(this@GlassDreamService, 18), GlassUi.u(this@GlassDreamService, 28), GlassUi.u(this@GlassDreamService, 18))
+            }
         }
+        clockColumn = column
 
-        dayText = TextView(this).apply {
-            textSize = 56f
-            letterSpacing = 0.34f
-            setTextColor(Color.parseColor("#FFFFFF"))
-            typeface = displayFont
-            gravity = Gravity.CENTER
-        }
-        dateText = TextView(this).apply {
-            textSize = 18f
-            letterSpacing = 0.20f
-            setTextColor(Color.parseColor("#DCE6F5"))
-            typeface = uiFont
-            gravity = Gravity.CENTER
-            setPadding(0, 14, 0, 10)
-        }
-        timeText = TextView(this).apply {
-            textSize = 16f
-            letterSpacing = 0.16f
-            setTextColor(Color.parseColor("#9FB2CE"))
-            typeface = uiFont
-            gravity = Gravity.CENTER
+        if (clockStyle == "stacked_color") {
+            dayText = TextView(this).apply {
+                textSize = GlassUi.sp(this@GlassDreamService, 58f); letterSpacing = 0.02f
+                setTextColor(Color.WHITE); typeface = uiBold; gravity = Gravity.CENTER; includeFontPadding = false
+            }
+            dateText = TextView(this).apply {
+                textSize = GlassUi.sp(this@GlassDreamService, 22f); letterSpacing = 0.10f
+                setTextColor(Color.parseColor("#2DD4BF")); typeface = uiBold; gravity = Gravity.CENTER
+                setPadding(0, GlassUi.u(this@GlassDreamService, 4), 0, GlassUi.u(this@GlassDreamService, 4))
+            }
+            timeText = TextView(this).apply {
+                textSize = GlassUi.sp(this@GlassDreamService, 16f); letterSpacing = 0.08f
+                setTextColor(Color.parseColor("#FB923C")); typeface = uiBold; gravity = Gravity.CENTER
+            }
+        } else {
+            dayText = TextView(this).apply {
+                textSize = GlassUi.sp(this@GlassDreamService, 48f); letterSpacing = 0.30f
+                setTextColor(Color.WHITE); typeface = displayFont; gravity = Gravity.CENTER; includeFontPadding = false
+            }
+            dateText = TextView(this).apply {
+                textSize = GlassUi.sp(this@GlassDreamService, 15f); letterSpacing = 0.22f
+                setTextColor(Color.parseColor("#DCE6F5")); typeface = uiFont; gravity = Gravity.CENTER
+                setPadding(0, GlassUi.u(this@GlassDreamService, 11), 0, GlassUi.u(this@GlassDreamService, 8))
+            }
+            timeText = TextView(this).apply {
+                textSize = GlassUi.sp(this@GlassDreamService, 13f); letterSpacing = 0.16f
+                setTextColor(Color.parseColor("#9FB2CE")); typeface = uiFont; gravity = Gravity.CENTER
+            }
         }
 
         column.addView(dayText)
         column.addView(dateText)
         column.addView(timeText)
-        root.addView(
-            column,
-            FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply { bottomMargin = 80 }
-        )
+        root.addView(column, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply { bottomMargin = GlassUi.u(this@GlassDreamService, 44) })
 
         setContentView(root)
     }
@@ -169,7 +225,7 @@ class GlassDreamService : DreamService() {
             start()
         }
 
-        if (readSetting("screensaver_ambient_sound", false)) {
+        if (readSettingsJson().optBoolean("screensaver_ambient_sound", false)) {
             startAmbientRainAudio()
         }
     }
@@ -178,39 +234,20 @@ class GlassDreamService : DreamService() {
         ambientRunning = true
         thread {
             val sampleRate = 22050
-            val minBuf = AudioTrack.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(2048)
-
+            val minBuf = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(2048)
             val track = try {
                 AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build()
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setSampleRate(sampleRate)
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build()
-                    )
+                    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                    .setAudioFormat(AudioFormat.Builder().setSampleRate(sampleRate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
                     .setBufferSizeInBytes(minBuf)
                     .build()
-            } catch (_: Exception) {
-                return@thread
-            }
+            } catch (_: Exception) { return@thread }
 
             try {
                 track.play()
                 val pcm = ShortArray(minBuf / 2)
                 var last = 0f
                 while (ambientRunning) {
-                    // Gentle low-pass filtered noise (soft rain soundscape)
                     for (i in pcm.indices) {
                         val white = (Random.nextFloat() * 2f - 1f) * 1400f
                         last = last * 0.92f + white * 0.08f
@@ -220,11 +257,7 @@ class GlassDreamService : DreamService() {
                 }
             } catch (_: Exception) {
             } finally {
-                try {
-                    track.stop()
-                    track.release()
-                } catch (_: Exception) {
-                }
+                try { track.stop(); track.release() } catch (_: Exception) {}
             }
         }
     }
@@ -234,6 +267,7 @@ class GlassDreamService : DreamService() {
         ambientRunning = false
         handler.removeCallbacks(tickRunnable)
         animator?.cancel()
+        clockColumn?.animate()?.cancel()
         videoView?.stopPlayback()
     }
 }

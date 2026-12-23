@@ -110,7 +110,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ github.ref_type == 'tag' && github.ref_name || 'v1.1.0' }}"
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || 'v1.2.0' }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" GlassTvOs-release-signed.apk --clobber
           else
