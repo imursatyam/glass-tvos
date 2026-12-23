@@ -11,9 +11,11 @@ object NativeBridge {
     external fun nativeCreate(): Long
     external fun nativeDestroy(handle: Long)
     external fun nativeSetAppsJson(handle: Long, appsJson: String)
+    external fun nativeSetUploadDir(handle: Long, path: String)
     external fun nativeGetStateJson(handle: Long): String
     external fun nativeHandleKey(handle: Long, keyName: String): String
     external fun nativeSearchJson(handle: Long, query: String): String
+    external fun nativeParseM3uJson(handle: Long, m3uContent: String): String
     external fun nativeCycleTheme(handle: Long)
     external fun nativeApplySeasonalTheme(handle: Long, month: Int)
     external fun nativeCycleClockStyle(handle: Long)

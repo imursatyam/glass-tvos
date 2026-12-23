@@ -203,6 +203,59 @@ pub struct WidgetCard {
     pub accent_hex: String,
 }
 
+/// Parsed IPTV / Live TV playlist channel entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IptvChannel {
+    pub name: String,
+    pub url: String,
+    pub group: String,
+}
+
+/// Parses standard M3U/M3U8 playlist text into channel entries.
+pub fn parse_m3u_channels(content: &str) -> Vec<IptvChannel> {
+    let mut channels = Vec::new();
+    let mut pending_name: Option<String> = None;
+    let mut pending_group = String::from("Live TV");
+
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("#EXTINF") {
+            let group = line
+                .split("group-title=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .unwrap_or("Live TV")
+                .to_string();
+            let name = line
+                .split(',')
+                .next_back()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Channel".to_string());
+            pending_group = group;
+            pending_name = Some(name);
+        } else if !line.starts_with('#') {
+            if let Some(name) = pending_name.take() {
+                channels.push(IptvChannel {
+                    name,
+                    url: line.to_string(),
+                    group: pending_group.clone(),
+                });
+            } else if line.starts_with("http://") || line.starts_with("https://") {
+                channels.push(IptvChannel {
+                    name: format!("Stream {}", channels.len() + 1),
+                    url: line.to_string(),
+                    group: "Live TV".to_string(),
+                });
+            }
+        }
+    }
+    channels
+}
+
 /// All optional launcher settings exposed as ON/OFF toggles in Settings UI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -548,6 +601,7 @@ pub struct GlassTvEngine {
     last_action: Option<String>,
     pending_remote_commands: Arc<Mutex<Vec<String>>>,
     sync_snapshot: Arc<Mutex<String>>,
+    upload_dir: Arc<Mutex<Option<String>>>,
     remote_stop: Option<Arc<AtomicBool>>,
     remote_port: u16,
 }
@@ -600,8 +654,19 @@ impl GlassTvEngine {
             last_action: None,
             pending_remote_commands: Arc::new(Mutex::new(Vec::new())),
             sync_snapshot: Arc::new(Mutex::new("{}".to_string())),
+            upload_dir: Arc::new(Mutex::new(None)),
             remote_stop: None,
             remote_port: 8787,
+        }
+    }
+
+    pub fn set_upload_dir(&self, path: &str) {
+        if let Ok(mut guard) = self.upload_dir.lock() {
+            *guard = if path.trim().is_empty() {
+                None
+            } else {
+                Some(path.trim().to_string())
+            };
         }
     }
 
@@ -1051,6 +1116,7 @@ impl GlassTvEngine {
         let stop_clone = stop.clone();
         let queue = self.pending_remote_commands.clone();
         let sync_data = self.sync_snapshot.clone();
+        let upload_dir_arc = self.upload_dir.clone();
         self.remote_stop = Some(stop);
         self.remote_port = port;
 
@@ -1058,45 +1124,105 @@ impl GlassTvEngine {
             while !stop_clone.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
-                        let mut buf = [0u8; 4096];
-                        if let Ok(n) = stream.read(&mut buf) {
-                            let req = String::from_utf8_lossy(&buf[..n]);
-                            let first_line = req.lines().next().unwrap_or("");
-                            let target = first_line.split_whitespace().nth(1).unwrap_or("/");
-                            if let Some(cmd) = target.strip_prefix("/cmd/") {
-                                if let Ok(mut q) = queue.lock() {
-                                    q.push(cmd.to_string());
+                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                        let mut data = Vec::new();
+                        let mut chunk = [0u8; 4096];
+                        let mut header_end: Option<usize> = None;
+                        let mut expected_total: Option<usize> = None;
+                        loop {
+                            match stream.read(&mut chunk) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    data.extend_from_slice(&chunk[..n]);
+                                    if header_end.is_none() {
+                                        if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                                            header_end = Some(pos + 4);
+                                            let hdr_str = String::from_utf8_lossy(&data[..pos]);
+                                            let cl = hdr_str
+                                                .lines()
+                                                .find_map(|l| {
+                                                    let lower = l.to_ascii_lowercase();
+                                                    lower.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())
+                                                })
+                                                .unwrap_or(0);
+                                            expected_total = Some(pos + 4 + cl.min(8 * 1024 * 1024));
+                                        }
+                                    }
+                                    if let Some(total) = expected_total {
+                                        if data.len() >= total {
+                                            break;
+                                        }
+                                    } else if data.len() >= 16_384 {
+                                        break;
+                                    }
                                 }
-                                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nok");
-                            } else if let Some(rest) = target.strip_prefix("/open?url=") {
-                                let decoded = url_decode(rest);
-                                if let Ok(mut q) = queue.lock() {
-                                    q.push(format!("open_url:{decoded}"));
-                                }
-                                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nsent");
-                            } else if let Some(rest) = target.strip_prefix("/type?text=") {
-                                let decoded = url_decode(rest);
-                                if let Ok(mut q) = queue.lock() {
-                                    q.push(format!("type:{decoded}"));
-                                }
-                                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\ntyped");
-                            } else if target == "/sync/export" {
-                                let body = sync_data.lock().map(|g| g.clone()).unwrap_or_else(|_| "{}".into());
-                                let resp = format!(
-                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                                    body.len(),
-                                    body
-                                );
-                                let _ = stream.write_all(resp.as_bytes());
-                            } else {
-                                let html = REMOTE_HTML;
-                                let resp = format!(
-                                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                                    html.len(),
-                                    html
-                                );
-                                let _ = stream.write_all(resp.as_bytes());
+                                Err(_) => break,
                             }
+                        }
+
+                        let hdr_end = header_end.unwrap_or(data.len());
+                        let hdr_str = String::from_utf8_lossy(&data[..hdr_end]);
+                        let first_line = hdr_str.lines().next().unwrap_or("");
+                        let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+                        let body_bytes = if hdr_end < data.len() { &data[hdr_end..] } else { &[] };
+
+                        if let Some(cmd) = target.strip_prefix("/cmd/") {
+                            if let Ok(mut q) = queue.lock() {
+                                q.push(cmd.to_string());
+                            }
+                            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nok");
+                        } else if let Some(rest) = target.strip_prefix("/open?url=") {
+                            let decoded = url_decode(rest);
+                            if let Ok(mut q) = queue.lock() {
+                                q.push(format!("open_url:{decoded}"));
+                            }
+                            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nsent");
+                        } else if let Some(rest) = target.strip_prefix("/type?text=") {
+                            let decoded = url_decode(rest);
+                            if let Ok(mut q) = queue.lock() {
+                                q.push(format!("type:{decoded}"));
+                            }
+                            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\ntyped");
+                        } else if target == "/upload/wallpaper" && !body_bytes.is_empty() {
+                            if let Ok(Some(dir)) = upload_dir_arc.lock().map(|g| g.clone()) {
+                                let dest = std::path::Path::new(&dir).join("custom_wallpaper.png");
+                                if std::fs::write(&dest, body_bytes).is_ok() {
+                                    if let Ok(mut q) = queue.lock() {
+                                        q.push("wallpaper_updated".to_string());
+                                    }
+                                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nuploaded");
+                                    continue;
+                                }
+                            }
+                            let _ = stream.write_all(b"HTTP/1.1 500 Error\r\nConnection: close\r\n\r\nfailed");
+                        } else if target == "/upload/font" && !body_bytes.is_empty() {
+                            if let Ok(Some(dir)) = upload_dir_arc.lock().map(|g| g.clone()) {
+                                let dest = std::path::Path::new(&dir).join("custom_uploaded.ttf");
+                                if std::fs::write(&dest, body_bytes).is_ok() {
+                                    if let Ok(mut q) = queue.lock() {
+                                        q.push("font_updated".to_string());
+                                    }
+                                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nuploaded");
+                                    continue;
+                                }
+                            }
+                            let _ = stream.write_all(b"HTTP/1.1 500 Error\r\nConnection: close\r\n\r\nfailed");
+                        } else if target == "/sync/export" {
+                            let body = sync_data.lock().map(|g| g.clone()).unwrap_or_else(|_| "{}".into());
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        } else {
+                            let html = REMOTE_HTML;
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                html.len(),
+                                html
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
                         }
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1202,7 +1328,7 @@ impl GlassTvEngine {
         let strings = LocalizedStrings::for_lang(&self.settings.language);
 
         EngineSnapshot {
-            version: "0.3.0".to_string(),
+            version: "0.4.0".to_string(),
             theme: self.theme,
             theme_style,
             settings: self.settings.clone(),
@@ -1279,10 +1405,18 @@ input{background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,
   <input id="t" placeholder="Send search text">
   <button onclick="sendText()">Search</button>
 </div>
+<div class="row">
+  <label style="font-size:12px;color:#94a3b8">Wallpaper <input type="file" accept="image/*" onchange="up('/upload/wallpaper',this.files[0])"></label>
+</div>
+<div class="row">
+  <label style="font-size:12px;color:#94a3b8">Custom Font (.ttf) <input type="file" accept=".ttf,.otf" onchange="up('/upload/font',this.files[0])"></label>
+</div>
+<div id="st" style="font-size:12px;color:#34d399"></div>
 <script>
 function c(k){fetch('/cmd/'+k).catch(()=>{})}
 function openUrl(){const v=document.getElementById('u').value.trim();if(v)fetch('/open?url='+encodeURIComponent(v))}
 function sendText(){const v=document.getElementById('t').value.trim();if(v)fetch('/type?text='+encodeURIComponent(v))}
+async function up(ep,f){if(!f)return;document.getElementById('st').textContent='Uploading...';const r=await fetch(ep,{method:'POST',body:f});document.getElementById('st').textContent=r.ok?'Updated on TV!':'Upload failed';}
 </script>
 </body></html>"#;
 
@@ -1638,6 +1772,31 @@ mod android_jni {
     }
 
     #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetUploadDir(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        path: JString,
+    ) {
+        let p = jstr_to_string(&mut env, &path);
+        if let Some(engine) = unsafe { engine_ref(handle) } {
+            engine.set_upload_dir(&p);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeParseM3uJson(
+        mut env: JNIEnv,
+        _class: JClass,
+        _handle: jlong,
+        m3u_content: JString,
+    ) -> jstring {
+        let text = jstr_to_string(&mut env, &m3u_content);
+        let out = serde_json::to_string(&parse_m3u_channels(&text)).unwrap_or_else(|_| "[]".to_string());
+        string_to_jstr(&mut env, out)
+    }
+
+    #[no_mangle]
     pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeResetSafeMode(
         _env: JNIEnv,
         _class: JClass,
@@ -1652,6 +1811,16 @@ mod android_jni {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn m3u_parser_extracts_channels() {
+        let m3u = "#EXTM3U\n#EXTINF:-1 group-title=\"News\",World News\nhttps://example.com/news.m3u8\n#EXTINF:-1,Sports HD\nhttps://example.com/sports.m3u8";
+        let chans = parse_m3u_channels(m3u);
+        assert_eq!(chans.len(), 2);
+        assert_eq!(chans[0].name, "World News");
+        assert_eq!(chans[0].group, "News");
+        assert_eq!(chans[1].name, "Sports HD");
+    }
 
     fn sample_apps() -> Vec<AppEntry> {
         vec![

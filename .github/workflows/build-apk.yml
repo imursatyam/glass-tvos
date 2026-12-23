@@ -61,28 +61,45 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Build Android TV Debug APK
+      - name: Build Debug & Release APKs
         working-directory: android
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug assembleRelease --no-daemon
 
-      - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk GlassTvOs-debug.apk
+      - name: Sign Release APK
+        run: |
+          APKSIGNER="${ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner"
+          keytool -genkeypair -v \
+            -keystore glass-ci.keystore \
+            -alias glasstvos \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass glasstvos -keypass glasstvos \
+            -dname "CN=Glass TvOs,O=OpenSource,C=IN"
+          cp android/app/build/outputs/apk/debug/app-debug.apk GlassTvOs-debug.apk
+          "$APKSIGNER" sign \
+            --ks glass-ci.keystore \
+            --ks-key-alias glasstvos \
+            --ks-pass pass:glasstvos \
+            --key-pass pass:glasstvos \
+            --out GlassTvOs-release-signed.apk \
+            android/app/build/outputs/apk/release/app-release-unsigned.apk
 
-      - name: Upload Glass TvOs APK artifact
+      - name: Upload Glass TvOs APKs artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GlassTvOs-debug-apk
-          path: GlassTvOs-debug.apk
+          name: GlassTvOs-apks
+          path: |
+            GlassTvOs-debug.apk
+            GlassTvOs-release-signed.apk
           retention-days: 30
 
-      - name: Attach APK to GitHub Release
+      - name: Attach APKs to GitHub Release
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ github.ref_type == 'tag' && github.ref_name || 'v0.3.0' }}"
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || 'v0.4.0' }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" GlassTvOs-debug.apk --clobber
+            gh release upload "$TAG" GlassTvOs-debug.apk GlassTvOs-release-signed.apk --clobber
           else
-            gh release create "$TAG" GlassTvOs-debug.apk --title "Glass TvOs $TAG" --generate-notes
+            gh release create "$TAG" GlassTvOs-debug.apk GlassTvOs-release-signed.apk --title "Glass TvOs $TAG" --generate-notes
           fi

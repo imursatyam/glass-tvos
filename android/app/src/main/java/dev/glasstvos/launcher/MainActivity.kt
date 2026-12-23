@@ -148,9 +148,11 @@ class MainActivity : AppCompatActivity() {
 
         if (NativeBridge.isLoaded) {
             nativeHandle = NativeBridge.nativeCreate()
+            NativeBridge.nativeSetUploadDir(nativeHandle, filesDir.absolutePath)
         }
 
         buildUi()
+        applyUploadedAssetsIfPresent()
         loadInstalledAppsIntoRust()
         restoreConfigFromDisk()
 
@@ -1213,8 +1215,143 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyUploadedAssetsIfPresent() {
+        val wp = File(filesDir, "custom_wallpaper.png")
+        if (wp.exists()) {
+            try {
+                val bmp = android.graphics.BitmapFactory.decodeFile(wp.absolutePath)
+                if (bmp != null) wallpaperView.setImageBitmap(bmp)
+            } catch (_: Exception) {}
+        }
+        val customFontFile = File(filesDir, "custom_uploaded.ttf")
+        if (customFontFile.exists()) {
+            try {
+                val tf = Typeface.createFromFile(customFontFile)
+                uiFont = Typeface.create(tf, Typeface.NORMAL)
+                uiFontBold = Typeface.create(tf, Typeface.BOLD)
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun showIptvDialog() {
+        val input = EditText(this).apply {
+            hint = "Paste M3U playlist URL or text"
+            setSingleLine()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Live TV / IPTV (M3U)")
+            .setView(input)
+            .setPositiveButton("Load") { _, _ ->
+                val raw = input.text.toString().trim()
+                if (raw.isEmpty()) return@setPositiveButton
+                thread {
+                    val m3uText = try {
+                        if (raw.startsWith("http://") || raw.startsWith("https://")) {
+                            URL(raw).readText()
+                        } else raw
+                    } catch (_: Exception) { "" }
+                    val parsedJson = if (nativeHandle != 0L && m3uText.isNotBlank()) {
+                        NativeBridge.nativeParseM3uJson(nativeHandle, m3uText)
+                    } else "[]"
+                    runOnUiThread {
+                        val chans = try { JSONArray(parsedJson) } catch (_: Exception) { JSONArray() }
+                        if (chans.length() == 0) {
+                            Toast.makeText(this, "No channels found in playlist", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val names = (0 until chans.length()).map { chans.getJSONObject(it).optString("name") }.toTypedArray()
+                            AlertDialog.Builder(this)
+                                .setTitle("Channels (${chans.length()})")
+                                .setItems(names) { _, idx ->
+                                    val url = chans.getJSONObject(idx).optString("url")
+                                    try {
+                                        startActivity(Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(Uri.parse(url), "video/*")
+                                        })
+                                    } catch (_: Exception) {
+                                        Toast.makeText(this, "Install VLC or a video player to play stream", Toast.LENGTH_LONG).show()
+                                    }
+                                }.show()
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Close", null).show()
+    }
+
+    private fun showHomeAssistantDialog() {
+        val prefs = getSharedPreferences("glass_ha", Context.MODE_PRIVATE)
+        val input = EditText(this).apply {
+            hint = "Webhook URL (e.g. http://ha.local:8123/api/webhook/...)"
+            setText(prefs.getString("webhook", ""))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Home Assistant Scene")
+            .setView(input)
+            .setPositiveButton("Trigger") { _, _ ->
+                val url = input.text.toString().trim()
+                prefs.edit().putString("webhook", url).apply()
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    thread {
+                        try {
+                            val conn = (URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                                requestMethod = "POST"
+                                connectTimeout = 4000
+                                readTimeout = 4000
+                            }
+                            val code = conn.responseCode
+                            runOnUiThread { Toast.makeText(this, "Scene triggered (HTTP $code)", Toast.LENGTH_SHORT).show() }
+                        } catch (_: Exception) {
+                            runOnUiThread { Toast.makeText(this, "Could not reach Home Assistant", Toast.LENGTH_SHORT).show() }
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun showP2pSyncDialog() {
+        val input = EditText(this).apply {
+            hint = "Other TV IP (e.g. 192.168.1.50)"
+            setSingleLine()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Local P2P Sync")
+            .setView(input)
+            .setPositiveButton("Pull Layout") { _, _ ->
+                val ip = input.text.toString().trim()
+                if (ip.isEmpty()) return@setPositiveButton
+                thread {
+                    try {
+                        val json = URL("http://$ip:8787/sync/export").readText()
+                        runOnUiThread {
+                            if (nativeHandle != 0L && NativeBridge.nativeImportConfigJson(nativeHandle, json)) {
+                                saveConfigToDisk()
+                                refreshStateFromRust()
+                                renderDock()
+                                renderDrawerGrid()
+                                Toast.makeText(this, "Synced layout from $ip!", Toast.LENGTH_LONG).show()
+                            } else {
+                                Toast.makeText(this, "Invalid sync payload", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    } catch (_: Exception) {
+                        runOnUiThread { Toast.makeText(this, "Could not connect to $ip:8787", Toast.LENGTH_SHORT).show() }
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
     private fun handleRemoteCommand(cmd: String) {
         when {
+            cmd == "wallpaper_updated" -> {
+                applyUploadedAssetsIfPresent()
+                Toast.makeText(this, "Wallpaper updated from phone!", Toast.LENGTH_SHORT).show()
+            }
+            cmd == "font_updated" -> {
+                applyUploadedAssetsIfPresent()
+                Toast.makeText(this, "Custom font uploaded — restart to refresh all labels", Toast.LENGTH_LONG).show()
+            }
             cmd.startsWith("open_url:") -> {
                 val url = cmd.removePrefix("open_url:")
                 try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
@@ -1248,7 +1385,7 @@ class MainActivity : AppCompatActivity() {
                 val conn = URL("https://api.github.com/repos/imursatyam/glass-tvos/releases/latest").openConnection()
                 conn.setRequestProperty("Accept", "application/vnd.github+json")
                 val latest = JSONObject(conn.getInputStream().bufferedReader().use { it.readText() }).optString("tag_name", "unknown")
-                runOnUiThread { Toast.makeText(this, "Latest: $latest (installed: v0.3.0)", Toast.LENGTH_LONG).show() }
+                runOnUiThread { Toast.makeText(this, "Latest: $latest (installed: v0.4.0)", Toast.LENGTH_LONG).show() }
             } catch (_: Exception) {
                 runOnUiThread { Toast.makeText(this, "Could not reach GitHub", Toast.LENGTH_SHORT).show() }
             }
