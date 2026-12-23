@@ -15,12 +15,20 @@ object NativeBridge {
     external fun nativeHandleKey(handle: Long, keyName: String): String
     external fun nativeSearchJson(handle: Long, query: String): String
     external fun nativeCycleTheme(handle: Long)
-    external fun nativeSetTheme(handle: Long, themeName: String)
-    external fun nativeToggleNightMode(handle: Long)
+    external fun nativeCycleClockStyle(handle: Long)
+    external fun nativeToggleSetting(handle: Long, key: String): Boolean
     external fun nativeSetNightDim(handle: Long, level: Float)
-    external fun nativeToggleAmbientGlow(handle: Long)
+    external fun nativeSetAppDrawerOpen(handle: Long, open: Boolean)
+    external fun nativeSetSettingsOpen(handle: Long, open: Boolean)
+    external fun nativeTogglePinApp(handle: Long, pkg: String): Boolean
+    external fun nativeToggleHideApp(handle: Long, pkg: String): Boolean
+    external fun nativeToggleLockApp(handle: Long, pkg: String): Boolean
     external fun nativeCycleSleepTimer(handle: Long)
     external fun nativeTick(handle: Long, elapsedSeconds: Long): Boolean
     external fun nativeSwitchProfile(handle: Long, profileId: String): Boolean
     external fun nativeVerifyPin(handle: Long, pin: String): Boolean
+    external fun nativeExportConfigJson(handle: Long): String
+    external fun nativeImportConfigJson(handle: Long, configJson: String): Boolean
+    external fun nativePollRemoteCommand(handle: Long): String
+    external fun nativeResetSafeMode(handle: Long)
 }
