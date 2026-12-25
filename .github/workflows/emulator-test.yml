@@ -88,12 +88,20 @@ jobs:
       - name: Boot Android TV emulator, run D-pad smoke test & capture screenshots
         run: |
           mkdir -p emu-out
+          export ANDROID_AVD_HOME="${HOME}/.android/avd"
+          export ANDROID_HOME="${ANDROID_SDK_ROOT}"
+          mkdir -p "$ANDROID_AVD_HOME"
           AVD_NAME="glass_tv_api36"
           echo "no" | "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/avdmanager" create avd \
             -n "$AVD_NAME" \
             -k "system-images;android-36;android-tv;x86_64" \
             -d "tv_1080p" \
+            -p "${ANDROID_AVD_HOME}/${AVD_NAME}.avd" \
             --force
+          echo "=== AVD dir ==="
+          ls -la "$ANDROID_AVD_HOME"
+          echo "=== emulator -list-avds ==="
+          "${ANDROID_SDK_ROOT}/emulator/emulator" -list-avds
 
           "${ANDROID_SDK_ROOT}/emulator/emulator" \
             -avd "$AVD_NAME" \
@@ -104,16 +112,28 @@ jobs:
             > emu-out/emulator.log 2>&1 &
           EMU_PID=$!
 
-          echo "Waiting for emulator to boot..."
-          adb wait-for-device
-          for i in $(seq 1 120); do
-            BOOT=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+          echo "Waiting for emulator (PID $EMU_PID) to boot..."
+          BOOTED=0
+          for i in $(seq 1 150); do
+            if ! kill -0 "$EMU_PID" 2>/dev/null; then
+              echo "::error::Emulator exited unexpectedly!"
+              cat emu-out/emulator.log
+              exit 1
+            fi
+            BOOT=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
             if [ "$BOOT" = "1" ]; then
               echo "Booted in ~$((i * 2))s!"
+              BOOTED=1
               break
             fi
             sleep 2
           done
+          if [ "$BOOTED" != "1" ]; then
+            echo "::error::Emulator timed out waiting for boot!"
+            cat emu-out/emulator.log
+            kill "$EMU_PID" || true
+            exit 1
+          fi
 
           # Ensure 1080p TV landscape metrics & awake screen
           adb shell wm size 1920x1080 || true
