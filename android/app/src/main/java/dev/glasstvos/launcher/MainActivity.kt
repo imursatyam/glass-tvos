@@ -260,7 +260,7 @@ class MainActivity : AppCompatActivity() {
                     renderDrawerGrid()
                 }
                 dockContainer.post {
-                    if (currentFocus == null && dockContainer.childCount > 0) {
+                    if (dockContainer.childCount > 0 && !currentState.optBoolean("control_center_open", false) && !currentState.optBoolean("app_drawer_open", false)) {
                         dockContainer.getChildAt(0).requestFocus()
                     }
                 }
@@ -421,7 +421,7 @@ class MainActivity : AppCompatActivity() {
         ambientGlow = View(this)
         rootLayout.addView(
             ambientGlow,
-            FrameLayout.LayoutParams(u(680), u(680), Gravity.CENTER).apply { bottomMargin = u(36) }
+            FrameLayout.LayoutParams(u(760), u(760), Gravity.CENTER).apply { bottomMargin = u(36) }
         )
 
         drawerDimScrim = View(this).apply {
@@ -679,22 +679,22 @@ class MainActivity : AppCompatActivity() {
         }
         val ccScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
-            background = GlassUi.glassPanel(this@MainActivity, 0.80f, 0.30f, 24f, "#0A1020")
+            background = GlassUi.glassPanel(this@MainActivity, 0.88f, 0.30f, 24f, "#070C18")
             elevation = u(26).toFloat()
         }
         controlCenterPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(u(16), u(14), u(16), u(14))
+            setPadding(u(14), u(11), u(14), u(12))
             isClickable = true
         }
         disableClipping(controlCenterPanel)
         ccScroll.addView(controlCenterPanel, FrameLayout.LayoutParams(-1, -2))
         controlCenterBackdrop.addView(
             ccScroll,
-            FrameLayout.LayoutParams(u(356), -2, Gravity.END or Gravity.TOP).apply {
-                topMargin = u(70)
-                bottomMargin = u(28)
-                marginEnd = u(40)
+            FrameLayout.LayoutParams(u(376), -2, Gravity.END or Gravity.TOP).apply {
+                topMargin = u(34)
+                bottomMargin = u(22)
+                marginEnd = u(36)
             }
         )
         rootLayout.addView(controlCenterBackdrop, FrameLayout.LayoutParams(-1, -1))
@@ -1092,8 +1092,12 @@ class MainActivity : AppCompatActivity() {
             ambientGlow.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 gradientType = GradientDrawable.RADIAL_GRADIENT
-                gradientRadius = u(380).toFloat()
-                colors = intArrayOf(Color.argb(60, Color.red(glowColor), Color.green(glowColor), Color.blue(glowColor)), Color.TRANSPARENT)
+                gradientRadius = u(300).toFloat()
+                colors = intArrayOf(
+                    Color.argb(56, Color.red(glowColor), Color.green(glowColor), Color.blue(glowColor)),
+                    Color.argb(18, Color.red(glowColor), Color.green(glowColor), Color.blue(glowColor)),
+                    Color.TRANSPARENT
+                )
             }
         }
 
@@ -1102,7 +1106,9 @@ class MainActivity : AppCompatActivity() {
         blurredWallpaperView.animate().cancel()
         blurredWallpaperView.animate().alpha(if (needBlur) 1f else 0f).setDuration(240).start()
         heroClockContainer.animate().cancel()
-        heroClockContainer.animate().alpha(if (drawerOpen) 0.14f else 1f).setDuration(220).start()
+        heroClockContainer.animate().alpha(if (drawerOpen) 0.14f else if (ccOpen) 0.08f else 1f).setDuration(200).start()
+        glanceStrip.animate().cancel()
+        glanceStrip.animate().alpha(if (ccOpen || drawerOpen) 0.18f else 1f).setDuration(180).start()
 
         if (!settings.optBoolean("auto_day_night", false)) {
             nightOverlay.alpha = if (nightOn) (nightLevel * 0.44f).coerceIn(0f, 0.42f) else 0f
@@ -1135,10 +1141,12 @@ class MainActivity : AppCompatActivity() {
             drawerDimScrim.animate().alpha(0f).setDuration(if (reducedMotion()) 90 else 190).withEndAction { drawerDimScrim.visibility = View.GONE }.start()
             navLineBar.animate().alpha(0f).scaleX(1.55f).translationY(u(-10).toFloat()).setDuration(if (reducedMotion()) 80 else 180)
                 .withEndAction { navLineBar.visibility = View.GONE }.start()
-            if (showDockSetting) {
+            if (showDockSetting && !ccOpen) {
                 dockContainer.visibility = View.VISIBLE
                 dockContainer.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).setDuration(morphDur)
                     .setInterpolator(OvershootInterpolator(0.9f)).start()
+            } else if (showDockSetting && ccOpen) {
+                dockContainer.animate().alpha(0.12f).setDuration(180).start()
             } else {
                 dockContainer.visibility = View.GONE
             }
@@ -1216,7 +1224,7 @@ class MainActivity : AppCompatActivity() {
             ambientGlow.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 gradientType = GradientDrawable.RADIAL_GRADIENT
-                gradientRadius = u(390).toFloat()
+                gradientRadius = u(300).toFloat()
                 colors = intArrayOf(
                     Color.argb(72, Color.red(targetColor), Color.green(targetColor), Color.blue(targetColor)),
                     Color.argb(24, Color.red(targetColor), Color.green(targetColor), Color.blue(targetColor)),
@@ -1352,7 +1360,7 @@ class MainActivity : AppCompatActivity() {
                 val iv = ImageView(this).apply {
                     setImageDrawable(realIcon)
                     scaleType = ImageView.ScaleType.FIT_CENTER
-                    val ip = (size * 0.10f).toInt()
+                    val ip = (size * 0.03f).toInt()
                     setPadding(ip, ip, ip, ip)
                 }
                 iconBody.addView(iv, FrameLayout.LayoutParams(-1, -1))
@@ -1881,7 +1889,7 @@ class MainActivity : AppCompatActivity() {
         sliderCard.addView(sliderHdr)
         sliderCard.addView(trackFrame)
 
-        fun updateSliderVisual() {
+        fun updateSliderVisual(applyToScreen: Boolean = false) {
             val pct = (dimLevel / 0.75f).coerceIn(0f, 1f)
             sliderPct.text = "${(dimLevel * 100).toInt()}%"
             trackFrame.post {
@@ -1889,9 +1897,11 @@ class MainActivity : AppCompatActivity() {
                 lp.width = (trackFrame.width * pct).toInt()
                 fillBar.layoutParams = lp
             }
-            nightOverlay.alpha = (dimLevel * 0.44f).coerceIn(0f, 0.42f)
+            if (applyToScreen) {
+                nightOverlay.alpha = (dimLevel * 0.44f).coerceIn(0f, 0.42f)
+            }
         }
-        updateSliderVisual()
+        updateSliderVisual(applyToScreen = false)
 
         fun stepDim(delta: Float) {
             dimLevel = (dimLevel + delta).coerceIn(0f, 0.75f)
@@ -1899,7 +1909,7 @@ class MainActivity : AppCompatActivity() {
                 NativeBridge.nativeSetNightDim(nativeHandle, dimLevel)
                 saveConfigToDisk()
             }
-            updateSliderVisual()
+            updateSliderVisual(applyToScreen = true)
         }
         sliderCard.setOnClickListener { stepDim(if (dimLevel >= 0.70f) -0.75f else 0.15f) }
         sliderCard.setOnKeyListener { _, keyCode, event ->

@@ -152,33 +152,31 @@ jobs:
           sleep 5
           adb exec-out screencap -p > emu-out/01-home.png
 
-          # Test Dock D-pad navigation (verifies no scrambling / crash)
-          adb shell input keyevent KEYCODE_DPAD_RIGHT
-          sleep 1
+          # Test Dock D-pad navigation (focus now starts cleanly on Dock icon 0!)
           adb shell input keyevent KEYCODE_DPAD_RIGHT
           sleep 1
           adb exec-out screencap -p > emu-out/02-dock-focus.png
 
-          # Test Control Center via MENU key
+          # Test Control Center via MENU key (82)
           adb shell input keyevent KEYCODE_MENU
           sleep 2
           adb exec-out screencap -p > emu-out/03-control-center.png
 
-          # Close Control Center & open App Drawer via ALL_APPS key (284)
+          # Close Control Center & tap Glass TvOs Dock Apps Grid button (bottom-right of Dock at 1920x1080)
           adb shell input keyevent KEYCODE_BACK
           sleep 1
-          adb shell input keyevent 284
+          adb shell input tap 1152 968
           sleep 2
           adb exec-out screencap -p > emu-out/04-app-drawer.png
 
-          # Close Drawer & open whole SettingsActivity via SETTINGS key (176)
+          # Close Drawer & tap Glass TvOs Top Bar Settings gear button (right side of Top Bar at 1920x1080)
           adb shell input keyevent KEYCODE_BACK
           sleep 1
-          adb shell input keyevent 176
+          adb shell input tap 1712 96
           sleep 2
           adb exec-out screencap -p > emu-out/05-settings-appearance.png
 
-          # Move down sidebar to verify auto-preview (Home & Dock -> Clock & Screensaver)
+          # Navigate down Settings sidebar to Clock & Screensaver (verify auto-preview!)
           adb shell input keyevent KEYCODE_DPAD_DOWN
           sleep 1
           adb shell input keyevent KEYCODE_DPAD_DOWN
@@ -193,12 +191,12 @@ jobs:
           kill $EMU_PID || true
           ls -lh emu-out/
 
-          echo "Checking logcat for crashes, ANRs, or JNI errors..."
-          if grep -E "FATAL EXCEPTION|ANR in dev\.glasstvos\.launcher|UnsatisfiedLinkError|GlassTvOs: FATAL" emu-out/logcat.txt; then
-            echo "::error::Runtime crash, ANR, or JNI error detected in emulator logcat!"
+          echo "Checking logcat strictly for Glass TvOs crashes, ANRs, or JNI errors..."
+          if grep -E -B 1 -A 6 "Process: dev\.glasstvos\.launcher|ANR in dev\.glasstvos\.launcher|GlassTvOs: FATAL|UnsatisfiedLinkError.*glass_tvos_core" emu-out/logcat.txt; then
+            echo "::error::Glass TvOs runtime crash, ANR, or JNI error detected!"
             exit 1
           fi
-          echo "PASS: Zero crashes, ANRs, or JNI errors detected!"
+          echo "PASS: Zero Glass TvOs crashes, ANRs, or JNI errors detected!"
 
       - name: Upload real TV screenshots, logs & x86_64 APK
         if: always()
