@@ -40,4 +40,11 @@ object NativeBridge {
     external fun nativeSetThemeByName(handle: Long, name: String)
     external fun nativeMoveDockApp(handle: Long, pkg: String, delta: Int): Boolean
     external fun nativeSetAppLabel(handle: Long, pkg: String, label: String)
+    external fun nativeSetWallpaperPreset(handle: Long, preset: String)
+    external fun nativeSetDockIconShape(handle: Long, shape: String)
+    external fun nativeSetDrawerColumns(handle: Long, cols: Int)
+    external fun nativeSetDrawerCardScale(handle: Long, scale: Float)
+    external fun nativeSetDrawerCardStyle(handle: Long, style: String)
+    external fun nativeSetGlassOpacity(handle: Long, opacity: Float)
+    external fun nativeSetCornerRadiusScale(handle: Long, scale: Float)
 }

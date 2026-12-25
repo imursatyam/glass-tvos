@@ -290,6 +290,15 @@ pub struct LauncherSettings {
     pub dynamic_focus_glow: bool,
     pub show_weather_pill: bool,
     pub notifications_in_cc: bool,
+    pub wallpaper_preset: String,
+    pub dock_icon_shape: String,
+    pub drawer_columns: u32,
+    pub drawer_card_scale: f32,
+    pub drawer_card_style: String,
+    pub glass_opacity: f32,
+    pub corner_radius_scale: f32,
+    pub show_dock_tooltip: bool,
+    pub show_app_labels: bool,
     pub language: String,
     pub home_assistant_webhook: String,
 }
@@ -327,6 +336,15 @@ impl Default for LauncherSettings {
             dynamic_focus_glow: true,
             show_weather_pill: true,
             notifications_in_cc: true,
+            wallpaper_preset: "obsidian_wave".to_string(),
+            dock_icon_shape: "squircle".to_string(),
+            drawer_columns: 4,
+            drawer_card_scale: 1.0,
+            drawer_card_style: "banner".to_string(),
+            glass_opacity: 0.44,
+            corner_radius_scale: 1.0,
+            show_dock_tooltip: true,
+            show_app_labels: true,
             language: "en".to_string(),
             home_assistant_webhook: String::new(),
         }
@@ -977,6 +995,14 @@ impl GlassTvEngine {
                 s.notifications_in_cc = !s.notifications_in_cc;
                 s.notifications_in_cc
             }
+            "show_dock_tooltip" => {
+                s.show_dock_tooltip = !s.show_dock_tooltip;
+                s.show_dock_tooltip
+            }
+            "show_app_labels" => {
+                s.show_app_labels = !s.show_app_labels;
+                s.show_app_labels
+            }
             _ => return false,
         };
         self.last_action = Some(format!("setting:{key}={new_val}"));
@@ -1007,6 +1033,62 @@ impl GlassTvEngine {
 
     pub fn set_dock_scale(&mut self, scale: f32) {
         self.settings.dock_scale = scale.clamp(0.65, 1.25);
+        self.update_sync_snapshot();
+    }
+
+    pub fn set_wallpaper_preset(&mut self, preset: &str) {
+        let normalized = match preset.trim().to_ascii_lowercase().as_str() {
+            "aurora_silk" | "aurora" => "aurora_silk",
+            "crimson_dusk" | "sunset" => "crimson_dusk",
+            "violet_nebula" | "nebula" => "violet_nebula",
+            "slate_minimal" | "minimal" => "slate_minimal",
+            "custom" => "custom",
+            _ => "obsidian_wave",
+        };
+        self.settings.wallpaper_preset = normalized.to_string();
+        self.last_action = Some(format!("wallpaper:{normalized}"));
+        self.update_sync_snapshot();
+    }
+
+    pub fn set_dock_icon_shape(&mut self, shape: &str) {
+        let normalized = match shape.trim().to_ascii_lowercase().as_str() {
+            "circle" => "circle",
+            "square" => "square",
+            _ => "squircle",
+        };
+        self.settings.dock_icon_shape = normalized.to_string();
+        self.last_action = Some(format!("dock_shape:{normalized}"));
+        self.update_sync_snapshot();
+    }
+
+    pub fn set_drawer_columns(&mut self, cols: u32) {
+        let c = cols.clamp(3, 6);
+        self.settings.drawer_columns = c;
+        self.columns = c as usize;
+        self.update_sync_snapshot();
+    }
+
+    pub fn set_drawer_card_scale(&mut self, scale: f32) {
+        self.settings.drawer_card_scale = scale.clamp(0.75, 1.25);
+        self.update_sync_snapshot();
+    }
+
+    pub fn set_drawer_card_style(&mut self, style: &str) {
+        let normalized = match style.trim().to_ascii_lowercase().as_str() {
+            "uniform_tile" | "tile" | "uniform" => "uniform_tile",
+            _ => "banner",
+        };
+        self.settings.drawer_card_style = normalized.to_string();
+        self.update_sync_snapshot();
+    }
+
+    pub fn set_glass_opacity(&mut self, opacity: f32) {
+        self.settings.glass_opacity = opacity.clamp(0.20, 0.85);
+        self.update_sync_snapshot();
+    }
+
+    pub fn set_corner_radius_scale(&mut self, scale: f32) {
+        self.settings.corner_radius_scale = scale.clamp(0.60, 1.40);
         self.update_sync_snapshot();
     }
 
@@ -1235,6 +1317,7 @@ impl GlassTvEngine {
             self.theme = theme;
         }
         self.settings = cfg.settings;
+        self.columns = self.settings.drawer_columns.clamp(3, 6) as usize;
         if let Some(pid) = cfg.active_profile_id {
             self.switch_profile(&pid);
         }
@@ -1488,7 +1571,7 @@ impl GlassTvEngine {
         let strings = LocalizedStrings::for_lang(&self.settings.language);
 
         EngineSnapshot {
-            version: "2.1.0".to_string(),
+            version: "2.2.0".to_string(),
             theme: self.theme,
             theme_style,
             settings: self.settings.clone(),
@@ -2026,6 +2109,93 @@ mod android_jni {
             engine.set_app_label(&p, &l);
         }
     }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetWallpaperPreset(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        preset: JString,
+    ) {
+        let p = jstr_to_string(&mut env, &preset);
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.set_wallpaper_preset(&p);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetDockIconShape(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        shape: JString,
+    ) {
+        let s = jstr_to_string(&mut env, &shape);
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.set_dock_icon_shape(&s);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetDrawerColumns(
+        _env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        cols: jint,
+    ) {
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.set_drawer_columns(cols.max(3) as u32);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetDrawerCardScale(
+        _env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        scale: jfloat,
+    ) {
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.set_drawer_card_scale(scale);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetDrawerCardStyle(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        style: JString,
+    ) {
+        let s = jstr_to_string(&mut env, &style);
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.set_drawer_card_style(&s);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetGlassOpacity(
+        _env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        opacity: jfloat,
+    ) {
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.set_glass_opacity(opacity);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetCornerRadiusScale(
+        _env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        scale: jfloat,
+    ) {
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.set_corner_radius_scale(scale);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2161,5 +2331,35 @@ mod tests {
         assert_eq!(fresh.dock_apps()[0].package_name, "com.retroarch");
         assert_eq!(fresh.dock_apps()[1].label, "Home Cinema");
         assert_eq!(fresh.snapshot().hidden_apps.len(), 1);
+    }
+
+    #[test]
+    fn customization_settings_persist_and_clamp() {
+        let mut engine = GlassTvEngine::new();
+        engine.set_wallpaper_preset("aurora_silk");
+        engine.set_dock_icon_shape("circle");
+        engine.set_drawer_columns(9); // clamps to 6
+        engine.set_drawer_card_scale(0.2); // clamps to 0.75
+        engine.set_drawer_card_style("uniform_tile");
+        engine.set_glass_opacity(0.99); // clamps to 0.85
+        engine.set_corner_radius_scale(2.0); // clamps to 1.40
+        assert!(!engine.toggle_setting("show_dock_tooltip"));
+        assert!(!engine.toggle_setting("show_app_labels"));
+
+        let saved = engine.export_config_json();
+        let mut restored = GlassTvEngine::new();
+        restored.import_config_json(&saved).unwrap();
+        let snap = restored.snapshot();
+        assert_eq!(snap.version, "2.2.0");
+        assert_eq!(snap.settings.wallpaper_preset, "aurora_silk");
+        assert_eq!(snap.settings.dock_icon_shape, "circle");
+        assert_eq!(snap.settings.drawer_columns, 6);
+        assert_eq!(snap.columns, 6);
+        assert!((snap.settings.drawer_card_scale - 0.75).abs() < 0.001);
+        assert_eq!(snap.settings.drawer_card_style, "uniform_tile");
+        assert!((snap.settings.glass_opacity - 0.85).abs() < 0.001);
+        assert!((snap.settings.corner_radius_scale - 1.40).abs() < 0.001);
+        assert!(!snap.settings.show_dock_tooltip);
+        assert!(!snap.settings.show_app_labels);
     }
 }

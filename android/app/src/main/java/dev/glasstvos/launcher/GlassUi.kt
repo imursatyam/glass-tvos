@@ -52,6 +52,24 @@ object GlassUi {
     fun parseColorSafe(hex: String, fallback: Int = Color.parseColor("#38BDF8")): Int =
         try { Color.parseColor(hex) } catch (_: Exception) { fallback }
 
+    /** Maps a Rust wallpaper_preset key to its bundled high-res procedural drawable. */
+    fun wallpaperResForPreset(preset: String): Int = when (preset.trim().lowercase()) {
+        "aurora_silk", "aurora" -> R.drawable.wp_aurora
+        "crimson_dusk", "sunset" -> R.drawable.wp_sunset
+        "violet_nebula", "nebula" -> R.drawable.wp_nebula
+        "slate_minimal", "minimal" -> R.drawable.wp_minimal
+        else -> R.drawable.bg_glass_wallpaper
+    }
+
+    fun wallpaperPresetLabel(preset: String): String = when (preset.trim().lowercase()) {
+        "aurora_silk", "aurora" -> "Aurora Silk"
+        "crimson_dusk", "sunset" -> "Crimson Dusk"
+        "violet_nebula", "nebula" -> "Violet Nebula"
+        "slate_minimal", "minimal" -> "Slate Minimal"
+        "custom" -> "Custom Uploaded"
+        else -> "Obsidian Wave"
+    }
+
     /** Multi-layer Liquid Glass panel with subtle top specular highlight rim. */
     fun glassPanel(
         context: Context,

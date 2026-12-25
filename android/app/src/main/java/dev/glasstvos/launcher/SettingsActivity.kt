@@ -39,10 +39,10 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Glass TvOs v2.1.0 — Full-screen tvOS 26–style two-pane Settings app.
- * Features async blurred 4K backdrop (zero main-thread decode), pre-allocated focus drawables,
- * debounced async config persistence, clickable 8-swatch Theme Hero Picker, live Clock & Dock previews,
- * Hidden Apps Vault, D-pad Left/Right sliders, Backup to Downloads, and OTA update check.
+ * Glass TvOs v2.2.0 — Full-screen tvOS 26–style two-pane Settings app.
+ * Features live Wallpaper Gallery Picker (5 procedural backdrops + custom upload),
+ * Dock Icon Shape, Drawer Columns / Card Size / Uniform Tiles (fixes mismatched TV banners),
+ * Glass Opacity & Corner Radius sliders, Dock App Picker & Reorder, and OTA update check.
  */
 class SettingsActivity : Activity() {
 
@@ -56,6 +56,7 @@ class SettingsActivity : Activity() {
     private lateinit var uiFont: Typeface
     private lateinit var uiFontBold: Typeface
     private lateinit var displayMondFont: Typeface
+    private var backdropView: ImageView? = null
     private lateinit var sidebarList: LinearLayout
     private lateinit var contentScroll: ScrollView
     private lateinit var contentList: LinearLayout
@@ -66,6 +67,8 @@ class SettingsActivity : Activity() {
     private var firstContentRow: View? = null
 
     private val configFile: File by lazy { File(filesDir, "glass_tvos_config.json") }
+    private val appsCacheFile: File by lazy { File(filesDir, "installed_apps.json") }
+    private val wpThumbCache = mutableMapOf<String, android.graphics.Bitmap>()
 
     private data class Category(
         val id: String,
@@ -76,8 +79,8 @@ class SettingsActivity : Activity() {
     )
 
     private val categories = listOf(
-        Category("appearance", "Appearance", "Themes, Liquid Glass, ambient glow & motion", R.drawable.ic_palette, "#6366F1"),
-        Category("home", "Home & Dock", "Floating dock, nav-line morph & Top Shelf", R.drawable.ic_home, "#0EA5E9"),
+        Category("appearance", "Appearance", "Wallpapers, themes, glass opacity & motion", R.drawable.ic_palette, "#6366F1"),
+        Category("home", "Home & Dock", "Dock size/shape, drawer tiles & app picker", R.drawable.ic_home, "#0EA5E9"),
         Category("clock", "Clock & Screensaver", "Mond, Stacked Color, 4K aerials & rain audio", R.drawable.ic_clock, "#F59E0B"),
         Category("media", "Media & Smart", "Watch Next, Gaming Hub, IPTV & Phone Remote", R.drawable.ic_tv, "#14B8A6"),
         Category("profiles", "Profiles & Safety", "Kids curfew, Senior Mode, Guest & Safe Mode", R.drawable.ic_shield, "#EC4899"),
@@ -99,6 +102,9 @@ class SettingsActivity : Activity() {
             nativeHandle = NativeBridge.nativeCreate()
             if (configFile.exists()) {
                 try { NativeBridge.nativeImportConfigJson(nativeHandle, configFile.readText()) } catch (_: Exception) {}
+            }
+            if (appsCacheFile.exists()) {
+                try { NativeBridge.nativeSetAppsJson(nativeHandle, appsCacheFile.readText()) } catch (_: Exception) {}
             }
             refreshState()
         }
@@ -207,21 +213,16 @@ class SettingsActivity : Activity() {
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     } catch (_: Exception) { true }
 
-    private fun buildLayout() {
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#04070F")) }
-
-        val bg = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            alpha = 0f
-        }
-        root.addView(bg, FrameLayout.LayoutParams(-1, -1))
+    private fun reloadBackdrop(preset: String) {
+        val bg = backdropView ?: return
         thread(isDaemon = true) {
+            val resId = GlassUi.wallpaperResForPreset(preset)
             val customWp = File(filesDir, "custom_wallpaper.png")
-            val blurred = if (customWp.exists()) {
+            val blurred = if (preset == "custom" && customWp.exists()) {
                 GlassUi.loadBlurredFile(customWp, radius = 16)
-                    ?: GlassUi.loadBlurredResource(this, R.drawable.bg_glass_wallpaper, radius = 16)
+                    ?: GlassUi.loadBlurredResource(this, resId, radius = 16)
             } else {
-                GlassUi.loadBlurredResource(this, R.drawable.bg_glass_wallpaper, radius = 16)
+                GlassUi.loadBlurredResource(this, resId, radius = 16)
             }
             if (blurred != null) runOnUiThread {
                 if (!isDestroyed && !isFinishing) {
@@ -230,6 +231,18 @@ class SettingsActivity : Activity() {
                 }
             }
         }
+    }
+
+    private fun buildLayout() {
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#04070F")) }
+
+        val bg = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            alpha = 0f
+        }
+        backdropView = bg
+        root.addView(bg, FrameLayout.LayoutParams(-1, -1))
+        reloadBackdrop(settingsObj().optString("wallpaper_preset", "obsidian_wave"))
 
         // Deep tvOS Settings atmospheric scrim for strong 4.5:1+ readability
         root.addView(View(this).apply {
@@ -284,7 +297,7 @@ class SettingsActivity : Activity() {
             text = "Settings"; textSize = sp(19f); typeface = uiFontBold; setTextColor(Color.WHITE)
         })
         titleCol.addView(TextView(this).apply {
-            text = "Glass TvOs v2.1.0"; textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
+            text = "Glass TvOs v2.2.0"; textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
         })
         header.addView(backBtn)
         header.addView(titleCol)
@@ -514,10 +527,13 @@ class SettingsActivity : Activity() {
         when (cat.id) {
             "appearance" -> {
                 addThemeHeroPreview(themeName)
+                addWallpaperGallerySection(settings)
                 addSection("GLASS & LIGHTING") { group ->
                     addActionRow(group, R.drawable.ic_palette, "#6366F1", "Cycle Theme Preset", "Liquid Glass, Cinema, Minimal, Aurora, Rose, Emerald & more", themeName) {
                         NativeBridge.nativeCycleTheme(nativeHandle); saveConfig(); refreshState(); renderSidebar(); renderContent()
                     }
+                    addGlassOpacityRow(group, settings)
+                    addCornerRadiusRow(group, settings)
                     addNightDimRow(group, settings)
                     addToggleRow(group, R.drawable.ic_moon, "#818CF8", "Night Warm Tint", "Warm amber overlay for late-night viewing", "night_mode_enabled", settings)
                     addToggleRow(group, R.drawable.ic_sun, "#F59E0B", "Auto Day / Night", "Enable warm tint automatically from 9 PM – 6 AM", "auto_day_night", settings)
@@ -542,14 +558,43 @@ class SettingsActivity : Activity() {
                     layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(10) }
                 }
                 contentList.addView(previewContainer)
-                renderMiniDockPreview(previewContainer, settings.optDouble("dock_scale", 0.82).toFloat())
+                renderMiniDockPreview(previewContainer, settings.optDouble("dock_scale", 0.82).toFloat(), settings.optString("dock_icon_shape", "squircle"))
 
-                addSection("DOCK & APP DRAWER") { group ->
+                addSection("DOCK STYLE & BEHAVIOR") { group ->
                     addDockSizeRow(group, settings, previewContainer)
+                    val curShape = settings.optString("dock_icon_shape", "squircle")
+                    addActionRow(group, R.drawable.ic_display, "#8B5CF6", "Dock Icon Shape", "Switch between Squircle, Circle & Rounded Square icons", curShape.replaceFirstChar { it.uppercase(Locale.getDefault()) }) {
+                        val next = when (curShape) { "squircle" -> "circle"; "circle" -> "square"; else -> "squircle" }
+                        NativeBridge.nativeSetDockIconShape(nativeHandle, next)
+                        saveConfig(); refreshState(); renderContent()
+                    }
                     addToggleRow(group, R.drawable.ic_home, "#0EA5E9", "Floating Glass Dock", "Show the bottom pinned favorite apps dock on Home", "show_dock", settings)
+                    addToggleRow(group, R.drawable.ic_sparkles, "#F59E0B", "Show Dock App Tooltip", "Display app name pill above the focused dock icon", "show_dock_tooltip", settings)
                     addToggleRow(group, R.drawable.ic_sliders, "#6366F1", "Morph Dock into Nav Line", "Collapse dock into an iPhone-style wide white pill in App Drawer", "dock_morph_nav_line", settings)
                     addToggleRow(group, R.drawable.ic_play, "#F43F5E", "Top Shelf (Continue Watching)", "Show Watch Next / Now Playing resume card above Dock", "show_top_shelf", settings)
                 }
+                addSection("APP DRAWER & CARD SIZES") { group ->
+                    val cardStyle = settings.optString("drawer_card_style", "banner")
+                    addActionRow(
+                        group, R.drawable.ic_apps_grid, "#14B8A6",
+                        "Drawer Card Style",
+                        "Uniform Tiles fix mismatched white/grey Android TV banners",
+                        if (cardStyle == "uniform_tile") "Uniform Tiles" else "TV Banners"
+                    ) {
+                        val next = if (cardStyle == "uniform_tile") "banner" else "uniform_tile"
+                        NativeBridge.nativeSetDrawerCardStyle(nativeHandle, next)
+                        saveConfig(); refreshState(); renderContent()
+                    }
+                    val curCols = settings.optInt("drawer_columns", 4).coerceIn(3, 6)
+                    addActionRow(group, R.drawable.ic_sliders, "#0EA5E9", "Drawer Grid Columns", "Number of apps per row in App Drawer (3–6)", "$curCols cols") {
+                        val next = if (curCols >= 6) 3 else curCols + 1
+                        NativeBridge.nativeSetDrawerColumns(nativeHandle, next)
+                        saveConfig(); refreshState(); renderContent()
+                    }
+                    addDrawerCardSizeRow(group, settings)
+                    addToggleRow(group, R.drawable.ic_edit, "#A855F7", "Show App Labels", "Display app titles underneath cards in App Drawer", "show_app_labels", settings)
+                }
+                addDockAppsManagerSection()
                 addSection("STATUS & OVERLAYS") { group ->
                     addToggleRow(group, R.drawable.ic_user, "#14B8A6", "Live Glance Strip", "Show active profile, weather, alerts, and Now Playing pill", "show_glance_strip", settings)
                     addToggleRow(group, R.drawable.ic_cloud, "#38BDF8", "Live Weather Pill", "Keyless hourly weather temperature inside Glance Strip", "show_weather_pill", settings)
@@ -672,7 +717,7 @@ class SettingsActivity : Activity() {
                     addActionRow(group, R.drawable.ic_sync, "#0EA5E9", "Check for Updates", "Query GitHub Releases for newer signed APK builds", "Check") {
                         checkForUpdates()
                     }
-                    addActionRow(group, R.drawable.ic_check, "#14B8A6", "Version", "Rust Core + Liquid Glass Android TV Launcher", "v2.1.0") {}
+                    addActionRow(group, R.drawable.ic_check, "#14B8A6", "Version", "Rust Core + Liquid Glass Android TV Launcher", "v2.2.0") {}
                     addActionRow(group, R.drawable.ic_shield, "#64748B", "Architecture", "Pure Rust core (.so) + Native Kotlin TV UI", "Release") {}
                 }
             }
@@ -798,6 +843,283 @@ class SettingsActivity : Activity() {
         contentList.addView(card)
     }
 
+    /** Visual 5-wallpaper Gallery Picker (+ Custom Uploaded slot) with live Settings backdrop crossfade. */
+    private fun addWallpaperGallerySection(settings: JSONObject) {
+        val activePreset = settings.optString("wallpaper_preset", "obsidian_wave")
+        val accent = accentColor()
+        val hasCustom = File(filesDir, "custom_wallpaper.png").exists()
+
+        addSection("WALLPAPER GALLERY") { group ->
+            val holder = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(u(12), u(12), u(12), u(12))
+                clipChildren = false
+                clipToPadding = false
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                clipChildren = false
+                clipToPadding = false
+            }
+            val presets = mutableListOf(
+                Triple("obsidian_wave", R.drawable.bg_glass_wallpaper, "Obsidian"),
+                Triple("aurora_silk", R.drawable.wp_aurora, "Aurora"),
+                Triple("crimson_dusk", R.drawable.wp_sunset, "Crimson"),
+                Triple("violet_nebula", R.drawable.wp_nebula, "Nebula"),
+                Triple("slate_minimal", R.drawable.wp_minimal, "Minimal")
+            )
+            presets.forEach { (key, resId, label) ->
+                val isSelected = key == activePreset
+                val tile = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    isFocusable = true
+                    isClickable = true
+                    setPadding(u(3), u(3), u(3), u(5))
+                    background = GlassUi.solidRounded(
+                        this@SettingsActivity,
+                        if (isSelected) Color.argb(46, Color.red(accent), Color.green(accent), Color.blue(accent)) else Color.TRANSPARENT,
+                        11f,
+                        if (isSelected) accent else Color.TRANSPARENT,
+                        1.8f
+                    )
+                    layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = u(5) }
+                }
+                val thumbFrame = FrameLayout(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(-1, u(48))
+                }
+                GlassUi.roundedOutline(this, thumbFrame, 8f)
+                val iv = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setBackgroundColor(Color.parseColor("#0B1120"))
+                }
+                val cached = wpThumbCache[key]
+                if (cached != null) {
+                    iv.setImageBitmap(cached)
+                } else {
+                    thread(isDaemon = true) {
+                        val bmp = try {
+                            BitmapFactory.decodeResource(resources, resId, BitmapFactory.Options().apply {
+                                inSampleSize = 8
+                                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+                            })
+                        } catch (_: Exception) { null }
+                        if (bmp != null) {
+                            wpThumbCache[key] = bmp
+                            runOnUiThread { if (!isDestroyed && !isFinishing) iv.setImageBitmap(bmp) }
+                        }
+                    }
+                }
+                thumbFrame.addView(iv, FrameLayout.LayoutParams(-1, -1))
+                if (isSelected) {
+                    val checkBadge = FrameLayout(this).apply {
+                        background = GlassUi.solidRounded(this@SettingsActivity, accent, 8f)
+                        addView(GlassUi.tintedIcon(this@SettingsActivity, R.drawable.ic_check, Color.parseColor("#0B1120"), 10).apply {
+                            (layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER
+                        })
+                    }
+                    thumbFrame.addView(checkBadge, FrameLayout.LayoutParams(u(16), u(16), Gravity.TOP or Gravity.END).apply {
+                        topMargin = u(3); marginEnd = u(3)
+                    })
+                }
+                val lbl = TextView(this).apply {
+                    text = label; textSize = sp(10f)
+                    typeface = if (isSelected) uiFontBold else uiFont
+                    setTextColor(if (isSelected) Color.WHITE else Color.parseColor("#B8C7DC"))
+                    setPadding(0, u(4), 0, 0)
+                    maxLines = 1
+                }
+                tile.addView(thumbFrame)
+                tile.addView(lbl)
+                tile.setOnClickListener {
+                    if (nativeHandle != 0L) {
+                        NativeBridge.nativeSetWallpaperPreset(nativeHandle, key)
+                        saveConfig(); refreshState(); reloadBackdrop(key); renderContent()
+                        Toast.makeText(this, "Wallpaper set to $label", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                tile.setOnFocusChangeListener { v, hasFocus ->
+                    v.animate().cancel()
+                    v.animate().scaleX(if (hasFocus) 1.07f else 1f).scaleY(if (hasFocus) 1.07f else 1f).setDuration(110).start()
+                    v.background = GlassUi.solidRounded(
+                        this@SettingsActivity,
+                        if (hasFocus) Color.argb(60, 255, 255, 255) else if (isSelected) Color.argb(46, Color.red(accent), Color.green(accent), Color.blue(accent)) else Color.TRANSPARENT,
+                        11f,
+                        if (hasFocus) Color.WHITE else if (isSelected) accent else Color.TRANSPARENT,
+                        if (hasFocus) 2.2f else 1.8f
+                    )
+                }
+                row.addView(tile)
+            }
+            holder.addView(row)
+            if (hasCustom) {
+                addActionRow(group, R.drawable.ic_upload, "#34D399", "Use Custom Uploaded Wallpaper", "Uploaded from Phone QR Remote (:8787)", if (activePreset == "custom") "Active" else "Apply") {
+                    NativeBridge.nativeSetWallpaperPreset(nativeHandle, "custom")
+                    saveConfig(); refreshState(); reloadBackdrop("custom"); renderContent()
+                }
+            }
+            holder.addView(TextView(this).apply {
+                text = "Tip: Open Phone QR Remote to upload any 4K photo from your phone over Wi-Fi."
+                textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#94A3B8"))
+                setPadding(u(2), u(8), u(2), 0)
+            })
+            group.addView(holder, 0)
+        }
+    }
+
+    /** Interactive slider for Liquid Glass surface opacity (20%–85%). */
+    private fun addGlassOpacityRow(group: LinearLayout, settings: JSONObject) {
+        addDividerIfNeeded(group)
+        var level = settings.optDouble("glass_opacity", 0.44).toFloat().coerceIn(0.20f, 0.85f)
+        val row = createBaseRow(R.drawable.ic_sparkles, "#38BDF8", "Glass Opacity", "Adjust frosted translucency on Dock & Control Center (20%–85%)")
+        val valueText = TextView(this).apply {
+            text = "${(level * 100).toInt()}%"
+            textSize = sp(12.5f); fontFeatureSettings = "tnum"; typeface = uiFontBold; setTextColor(accentColor())
+            setPadding(u(8), 0, u(4), 0)
+        }
+        row.addView(valueText)
+        fun apply(delta: Float) {
+            level = (level + delta).coerceIn(0.20f, 0.85f)
+            if (nativeHandle != 0L) {
+                NativeBridge.nativeSetGlassOpacity(nativeHandle, level)
+                saveConfig(); refreshState()
+            }
+            valueText.text = "${(level * 100).toInt()}%"
+        }
+        row.setOnClickListener { apply(if (level >= 0.80f) -0.55f else 0.10f) }
+        row.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN) when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { apply(0.05f); true }
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (level > 0.21f) { apply(-0.05f); true } else { sidebarRowViews.getOrNull(selectedCategory)?.requestFocus(); true }
+                else -> false
+            } else false
+        }
+        group.addView(row)
+    }
+
+    /** Interactive slider for Corner Radius scale (60%–140%). */
+    private fun addCornerRadiusRow(group: LinearLayout, settings: JSONObject) {
+        addDividerIfNeeded(group)
+        var scale = settings.optDouble("corner_radius_scale", 1.0).toFloat().coerceIn(0.60f, 1.40f)
+        val row = createBaseRow(R.drawable.ic_display, "#A855F7", "Corner Roundness", "Scale corner curvature across Dock, Drawer & Control Center")
+        val valueText = TextView(this).apply {
+            text = "${(scale * 100).toInt()}%"
+            textSize = sp(12.5f); fontFeatureSettings = "tnum"; typeface = uiFontBold; setTextColor(accentColor())
+            setPadding(u(8), 0, u(4), 0)
+        }
+        row.addView(valueText)
+        fun apply(delta: Float) {
+            scale = (scale + delta).coerceIn(0.60f, 1.40f)
+            if (nativeHandle != 0L) {
+                NativeBridge.nativeSetCornerRadiusScale(nativeHandle, scale)
+                saveConfig(); refreshState()
+            }
+            valueText.text = "${(scale * 100).toInt()}%"
+        }
+        row.setOnClickListener { apply(if (scale >= 1.35f) -0.70f else 0.10f) }
+        row.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN) when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { apply(0.10f); true }
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (scale > 0.62f) { apply(-0.10f); true } else { sidebarRowViews.getOrNull(selectedCategory)?.requestFocus(); true }
+                else -> false
+            } else false
+        }
+        group.addView(row)
+    }
+
+    /** Interactive slider for App Drawer card height & uniform icon scale (75%–125%). */
+    private fun addDrawerCardSizeRow(group: LinearLayout, settings: JSONObject) {
+        addDividerIfNeeded(group)
+        var scale = settings.optDouble("drawer_card_scale", 1.0).toFloat().coerceIn(0.75f, 1.25f)
+        val row = createBaseRow(R.drawable.ic_display, "#EC4899", "Drawer Card Size", "Scale height & icon size of App Drawer tiles (75%–125%)")
+        val valueText = TextView(this).apply {
+            text = "${(scale * 100).toInt()}%"
+            textSize = sp(12.5f); fontFeatureSettings = "tnum"; typeface = uiFontBold; setTextColor(accentColor())
+            setPadding(u(8), 0, u(4), 0)
+        }
+        row.addView(valueText)
+        fun apply(delta: Float) {
+            scale = (scale + delta).coerceIn(0.75f, 1.25f)
+            if (nativeHandle != 0L) {
+                NativeBridge.nativeSetDrawerCardScale(nativeHandle, scale)
+                saveConfig(); refreshState()
+            }
+            valueText.text = "${(scale * 100).toInt()}%"
+        }
+        row.setOnClickListener { apply(if (scale >= 1.20f) -0.45f else 0.10f) }
+        row.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN) when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { apply(0.05f); true }
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (scale > 0.76f) { apply(-0.05f); true } else { sidebarRowViews.getOrNull(selectedCategory)?.requestFocus(); true }
+                else -> false
+            } else false
+        }
+        group.addView(row)
+    }
+
+    /** Lets users pin, unpin, and reorder Dock apps directly inside Settings -> Home & Dock! */
+    private fun addDockAppsManagerSection() {
+        val dockApps = state.optJSONArray("dock_apps") ?: JSONArray()
+        val allApps = state.optJSONArray("apps") ?: JSONArray()
+        val pinnedSet = mutableSetOf<String>()
+        for (i in 0 until dockApps.length()) pinnedSet.add(dockApps.getJSONObject(i).optString("package_name"))
+
+        addSection("MANAGE DOCK APPS (PIN & REORDER)") { group ->
+            if (allApps.length() == 0) {
+                addActionRow(group, R.drawable.ic_home, "#64748B", "Open Home First", "Launcher populates installed apps list automatically", "Empty") {}
+                return@addSection
+            }
+            for (i in 0 until dockApps.length()) {
+                val app = dockApps.getJSONObject(i)
+                val pkg = app.optString("package_name")
+                val label = app.optString("label")
+                addActionRow(group, R.drawable.ic_home, "#0EA5E9", "#${i + 1}  $label", "Press OK to unpin · Left/Right D-pad moves order on Dock", "Pinned") {
+                    if (nativeHandle != 0L) {
+                        NativeBridge.nativeTogglePinApp(nativeHandle, pkg)
+                        saveConfig(); refreshState(); renderContent()
+                    }
+                }
+                val addedRow = group.getChildAt(group.childCount - 1)
+                addedRow?.setOnKeyListener { _, keyCode, event ->
+                    if (event.action == KeyEvent.ACTION_DOWN) when (keyCode) {
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            if (nativeHandle != 0L && NativeBridge.nativeMoveDockApp(nativeHandle, pkg, 1)) {
+                                saveConfig(); refreshState(); renderContent(); true
+                            } else false
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            if (i > 0 && nativeHandle != 0L && NativeBridge.nativeMoveDockApp(nativeHandle, pkg, -1)) {
+                                saveConfig(); refreshState(); renderContent(); true
+                            } else {
+                                sidebarRowViews.getOrNull(selectedCategory)?.requestFocus(); true
+                            }
+                        }
+                        else -> false
+                    } else false
+                }
+            }
+            var shownUnpinned = 0
+            for (i in 0 until allApps.length()) {
+                if (shownUnpinned >= 12) break
+                val app = allApps.getJSONObject(i)
+                val pkg = app.optString("package_name")
+                if (pkg in pinnedSet) continue
+                val label = app.optString("label")
+                shownUnpinned++
+                addActionRow(group, R.drawable.ic_apps_grid, "#64748B", label, pkg, "Pin") {
+                    if (nativeHandle != 0L) {
+                        if (dockApps.length() >= 6) {
+                            Toast.makeText(this, "Dock holds up to 6 pinned apps — unpin one first", Toast.LENGTH_SHORT).show()
+                        } else {
+                            NativeBridge.nativeTogglePinApp(nativeHandle, pkg)
+                            saveConfig(); refreshState(); renderContent()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /** Lists hidden apps from config and lets users unhide them directly in Settings. */
     private fun addHiddenAppsVaultSection() {
         val hiddenPkgs = try {
@@ -853,7 +1175,7 @@ class SettingsActivity : Activity() {
 
     /** Queries GitHub Releases API for newer Glass TvOs signed builds. */
     private fun checkForUpdates() {
-        val currentVer = "2.1.0"
+        val currentVer = "2.2.0"
         Toast.makeText(this, "Checking GitHub Releases…", Toast.LENGTH_SHORT).show()
         thread(isDaemon = true) {
             var conn: HttpURLConnection? = null
@@ -986,17 +1308,21 @@ class SettingsActivity : Activity() {
         return "$pct% · $tag"
     }
 
-    /** Live mini Dock preview inside Settings -> Home & Dock that resizes in real time. */
-    private fun renderMiniDockPreview(container: LinearLayout, scale: Float) {
+    /** Live mini Dock preview inside Settings -> Home & Dock that resizes and reshapes in real time. */
+    private fun renderMiniDockPreview(container: LinearLayout, scale: Float, dockShape: String = "squircle") {
         container.removeAllViews()
         val s = scale.coerceIn(0.65f, 1.25f)
         val iconU = (36f * s).coerceIn(22f, 48f)
         val padHU = (10f * s).coerceIn(7f, 13f)
         val padVU = (7f * s).coerceIn(5f, 10f)
-        val innerRadU = (iconU * 0.27f).coerceIn(7f, 13f)
+        val innerRadU = when (dockShape) {
+            "circle" -> iconU * 0.50f
+            "square" -> (iconU * 0.13f).coerceIn(4f, 9f)
+            else -> (iconU * 0.27f).coerceIn(7f, 13f)
+        }
 
         container.addView(TextView(this).apply {
-            text = "LIVE DOCK PREVIEW  •  ${dockScaleLabel(s)}"
+            text = "LIVE DOCK PREVIEW  •  ${dockScaleLabel(s)}  •  ${dockShape.uppercase(Locale.getDefault())}"
             textSize = sp(10f); letterSpacing = 0.09f; typeface = uiFontBold
             setTextColor(Color.parseColor("#B8C7DC"))
             setPadding(0, 0, 0, u(10))
@@ -1060,7 +1386,7 @@ class SettingsActivity : Activity() {
                 refreshState()
             }
             valueText.text = dockScaleLabel(scale)
-            renderMiniDockPreview(previewContainer, scale)
+            renderMiniDockPreview(previewContainer, scale, settingsObj().optString("dock_icon_shape", "squircle"))
         }
 
         row.setOnClickListener { applyScale(if (scale >= 1.20f) -0.55f else 0.10f) }

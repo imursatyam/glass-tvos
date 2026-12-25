@@ -176,12 +176,15 @@ jobs:
           sleep 2
           adb exec-out screencap -p > emu-out/05-settings-appearance.png
 
-          # Navigate down Settings sidebar to Clock & Screensaver (verify auto-preview!)
-          adb shell input keyevent KEYCODE_DPAD_DOWN
-          sleep 1
+          # Navigate down Settings sidebar to Home & Dock (verify Dock Shape, Drawer Tiles & App Picker!)
           adb shell input keyevent KEYCODE_DPAD_DOWN
           sleep 2
-          adb exec-out screencap -p > emu-out/06-settings-clock.png
+          adb exec-out screencap -p > emu-out/06-settings-home-dock.png
+
+          # Navigate down once more to Clock & Screensaver
+          adb shell input keyevent KEYCODE_DPAD_DOWN
+          sleep 2
+          adb exec-out screencap -p > emu-out/07-settings-clock.png
 
           # Capture real performance & RAM telemetry + logs
           adb shell dumpsys meminfo dev.glasstvos.launcher > emu-out/meminfo.txt 2>&1 || true

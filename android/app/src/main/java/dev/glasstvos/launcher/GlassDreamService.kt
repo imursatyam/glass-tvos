@@ -103,12 +103,14 @@ class GlassDreamService : DreamService() {
         fallbackWallpaper = wp
         root.addView(wp, FrameLayout.LayoutParams(-1, -1))
         thread(isDaemon = true) {
+            val wpPreset = settings.optString("wallpaper_preset", "obsidian_wave")
+            val presetRes = GlassUi.wallpaperResForPreset(wpPreset)
             val customWp = File(filesDir, "custom_wallpaper.png")
-            val bmp = if (customWp.exists()) {
+            val bmp = if (wpPreset == "custom" && customWp.exists()) {
                 GlassUi.loadBitmapFileForScreen(this@GlassDreamService, customWp)
-                    ?: GlassUi.loadWallpaperForScreen(this@GlassDreamService, R.drawable.bg_glass_wallpaper)
+                    ?: GlassUi.loadWallpaperForScreen(this@GlassDreamService, presetRes)
             } else {
-                GlassUi.loadWallpaperForScreen(this@GlassDreamService, R.drawable.bg_glass_wallpaper)
+                GlassUi.loadWallpaperForScreen(this@GlassDreamService, presetRes)
             }
             if (bmp != null) {
                 handler.post {
