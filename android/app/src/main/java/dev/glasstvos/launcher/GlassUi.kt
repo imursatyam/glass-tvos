@@ -247,6 +247,7 @@ object GlassUi {
     /**
      * Decodes the 4K (3840x2160) wallpaper matched to the actual display resolution:
      * full native 4K on 4K TVs, crisp 1080p on FHD TVs, and memory-safe 720p on low-RAM boxes.
+     * Uses RGB_565 (no alpha channel needed for opaque backdrops) to cut RAM usage by 50%.
      */
     fun loadWallpaperForScreen(context: Context, resId: Int): Bitmap? {
         return try {
@@ -260,13 +261,69 @@ object GlassUi {
             }
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredConfig = Bitmap.Config.RGB_565
             }
             BitmapFactory.decodeResource(context.resources, resId, opts)
         } catch (_: OutOfMemoryError) {
             try {
-                BitmapFactory.decodeResource(context.resources, resId, BitmapFactory.Options().apply { inSampleSize = 4 })
+                BitmapFactory.decodeResource(context.resources, resId, BitmapFactory.Options().apply {
+                    inSampleSize = 4
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                })
             } catch (_: Exception) { null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** OOM-safe display-matched decoder for user-uploaded custom wallpapers. */
+    fun loadBitmapFileForScreen(context: Context, file: java.io.File): Bitmap? {
+        if (!file.exists()) return null
+        return try {
+            val dm = context.resources.displayMetrics
+            val targetW = dm.widthPixels.coerceAtLeast(1280)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= targetW) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+        } catch (_: OutOfMemoryError) {
+            try {
+                BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply {
+                    inSampleSize = 4
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                })
+            } catch (_: Exception) { null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Safe blurred backdrop generator for user-uploaded wallpaper files (always recycles temp bitmap). */
+    fun loadBlurredFile(file: java.io.File, radius: Int = 12): Bitmap? {
+        if (!file.exists()) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= 240) {
+                sample *= 2
+            }
+            val raw = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }) ?: return null
+            val out = createBlurredBackdrop(raw, 240, 135, radius)
+            if (out !== raw && !raw.isRecycled) raw.recycle()
+            out
         } catch (_: Exception) {
             null
         }
@@ -274,10 +331,13 @@ object GlassUi {
 
     fun loadBlurredResource(context: Context, resId: Int, radius: Int = 10): Bitmap? {
         return try {
-            val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = 8
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
             val raw = BitmapFactory.decodeResource(context.resources, resId, opts) ?: return null
             val out = createBlurredBackdrop(raw, 240, 135, radius)
-            raw.recycle()
+            if (out !== raw && !raw.isRecycled) raw.recycle()
             out
         } catch (_: Exception) {
             null

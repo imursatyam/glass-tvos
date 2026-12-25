@@ -1283,6 +1283,8 @@ impl GlassTvEngine {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(3)));
+                        let _ = stream.set_nodelay(true);
                         let mut data = Vec::new();
                         let mut chunk = [0u8; 4096];
                         let mut header_end: Option<usize> = None;
@@ -1486,7 +1488,7 @@ impl GlassTvEngine {
         let strings = LocalizedStrings::for_lang(&self.settings.language);
 
         EngineSnapshot {
-            version: "2.0.0".to_string(),
+            version: "2.1.0".to_string(),
             theme: self.theme,
             theme_style,
             settings: self.settings.clone(),

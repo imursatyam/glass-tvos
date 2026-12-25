@@ -99,17 +99,23 @@ class GlassDreamService : DreamService() {
         val wp = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             alpha = 0.86f
-            val customWp = File(filesDir, "custom_wallpaper.png")
-            if (customWp.exists()) {
-                val bmp = try { BitmapFactory.decodeFile(customWp.absolutePath) } catch (_: Exception) { null }
-                if (bmp != null) setImageBitmap(bmp)
-                else GlassUi.loadWallpaperForScreen(this@GlassDreamService, R.drawable.bg_glass_wallpaper)?.let { setImageBitmap(it) }
-            } else {
-                GlassUi.loadWallpaperForScreen(this@GlassDreamService, R.drawable.bg_glass_wallpaper)?.let { setImageBitmap(it) }
-            }
         }
         fallbackWallpaper = wp
         root.addView(wp, FrameLayout.LayoutParams(-1, -1))
+        thread(isDaemon = true) {
+            val customWp = File(filesDir, "custom_wallpaper.png")
+            val bmp = if (customWp.exists()) {
+                GlassUi.loadBitmapFileForScreen(this@GlassDreamService, customWp)
+                    ?: GlassUi.loadWallpaperForScreen(this@GlassDreamService, R.drawable.bg_glass_wallpaper)
+            } else {
+                GlassUi.loadWallpaperForScreen(this@GlassDreamService, R.drawable.bg_glass_wallpaper)
+            }
+            if (bmp != null) {
+                handler.post {
+                    if (fallbackWallpaper === wp) wp.setImageBitmap(bmp)
+                }
+            }
+        }
 
         val aerialFile = File(filesDir, "aerial.mp4")
         if (settings.optBoolean("screensaver_video_enabled", true) && aerialFile.exists()) {
@@ -272,5 +278,15 @@ class GlassDreamService : DreamService() {
         animator?.cancel()
         clockColumn?.animate()?.cancel()
         videoView?.stopPlayback()
+    }
+
+    override fun onDetachedFromWindow() {
+        ambientRunning = false
+        handler.removeCallbacksAndMessages(null)
+        animator?.cancel()
+        videoView?.stopPlayback()
+        fallbackWallpaper?.setImageDrawable(null)
+        fallbackWallpaper = null
+        super.onDetachedFromWindow()
     }
 }

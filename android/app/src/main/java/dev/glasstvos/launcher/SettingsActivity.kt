@@ -39,17 +39,19 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Glass TvOs v2.0.0 — Full-screen tvOS 26–style two-pane Settings app.
- * Features colored tvOS icon badges, grouped inset glass cards with hairline dividers,
- * clickable 8-swatch Theme Hero Picker, live Clock & Dock previews, Hidden Apps Vault,
- * D-pad Left/Right Night Dim & Dock Size sliders, Live Weather & Notifications toggles,
- * backup to Downloads, in-app GitHub Releases update check, and direct Android TV OS Settings.
+ * Glass TvOs v2.1.0 — Full-screen tvOS 26–style two-pane Settings app.
+ * Features async blurred 4K backdrop (zero main-thread decode), pre-allocated focus drawables,
+ * debounced async config persistence, clickable 8-swatch Theme Hero Picker, live Clock & Dock previews,
+ * Hidden Apps Vault, D-pad Left/Right sliders, Backup to Downloads, and OTA update check.
  */
 class SettingsActivity : Activity() {
 
     private var nativeHandle: Long = 0L
     private var state: JSONObject = JSONObject()
     private var selectedCategory = 0
+    private val uiHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val saveExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val saveConfigRunnable = Runnable { saveConfigNow(async = true) }
 
     private lateinit var uiFont: Typeface
     private lateinit var uiFontBold: Typeface
@@ -118,9 +120,17 @@ class SettingsActivity : Activity() {
         enableImmersiveFullscreen()
     }
 
+    override fun onPause() {
+        super.onPause()
+        uiHandler.removeCallbacks(saveConfigRunnable)
+        saveConfigNow(async = false)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
-        saveConfig()
+        uiHandler.removeCallbacksAndMessages(null)
+        saveConfigNow(async = false)
+        saveExecutor.shutdownNow()
         if (nativeHandle != 0L) {
             NativeBridge.nativeDestroy(nativeHandle)
             nativeHandle = 0L
@@ -164,7 +174,19 @@ class SettingsActivity : Activity() {
 
     private fun saveConfig() {
         if (nativeHandle == 0L) return
-        try { configFile.writeText(NativeBridge.nativeExportConfigJson(nativeHandle)) } catch (_: Exception) {}
+        uiHandler.removeCallbacks(saveConfigRunnable)
+        uiHandler.postDelayed(saveConfigRunnable, 220L)
+    }
+
+    private fun saveConfigNow(async: Boolean) {
+        if (nativeHandle == 0L) return
+        val json = try { NativeBridge.nativeExportConfigJson(nativeHandle) } catch (_: Exception) { return }
+        val writeOp = { try { configFile.writeText(json) } catch (_: Exception) {} }
+        if (async && !saveExecutor.isShutdown) {
+            try { saveExecutor.execute(writeOp) } catch (_: Exception) { writeOp() }
+        } else {
+            writeOp()
+        }
     }
 
     private fun settingsObj(): JSONObject = state.optJSONObject("settings") ?: JSONObject()
@@ -184,26 +206,22 @@ class SettingsActivity : Activity() {
 
         val bg = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            alpha = 0.78f
-            val customWp = File(filesDir, "custom_wallpaper.png")
-            if (customWp.exists()) {
-                val bmp = try { BitmapFactory.decodeFile(customWp.absolutePath) } catch (_: Exception) { null }
-                if (bmp != null) setImageBitmap(bmp)
-                else GlassUi.loadWallpaperForScreen(this@SettingsActivity, R.drawable.bg_glass_wallpaper)?.let { setImageBitmap(it) }
-            } else {
-                GlassUi.loadWallpaperForScreen(this@SettingsActivity, R.drawable.bg_glass_wallpaper)?.let { setImageBitmap(it) }
-            }
+            alpha = 0f
         }
         root.addView(bg, FrameLayout.LayoutParams(-1, -1))
-        thread {
+        thread(isDaemon = true) {
             val customWp = File(filesDir, "custom_wallpaper.png")
             val blurred = if (customWp.exists()) {
-                try { BitmapFactory.decodeFile(customWp.absolutePath)?.let { GlassUi.createBlurredBackdrop(it, 240, 135, 16) } } catch (_: Exception) { null }
+                GlassUi.loadBlurredFile(customWp, radius = 16)
+                    ?: GlassUi.loadBlurredResource(this, R.drawable.bg_glass_wallpaper, radius = 16)
             } else {
                 GlassUi.loadBlurredResource(this, R.drawable.bg_glass_wallpaper, radius = 16)
             }
             if (blurred != null) runOnUiThread {
-                if (!isDestroyed && !isFinishing) bg.setImageBitmap(blurred)
+                if (!isDestroyed && !isFinishing) {
+                    bg.setImageBitmap(blurred)
+                    bg.animate().alpha(0.78f).setDuration(220).start()
+                }
             }
         }
 
@@ -260,7 +278,7 @@ class SettingsActivity : Activity() {
             text = "Settings"; textSize = sp(19f); typeface = uiFontBold; setTextColor(Color.WHITE)
         })
         titleCol.addView(TextView(this).apply {
-            text = "Glass TvOs v2.0.0"; textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
+            text = "Glass TvOs v2.1.0"; textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
         })
         header.addView(backBtn)
         header.addView(titleCol)
@@ -363,15 +381,18 @@ class SettingsActivity : Activity() {
         categories.forEachIndexed { idx, cat ->
             val active = idx == selectedCategory
             val badgeCol = GlassUi.parseColorSafe(cat.badgeHex, accent)
+            val idleActiveBg = GlassUi.solidRounded(
+                this@SettingsActivity,
+                Color.argb(52, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                13f,
+                Color.argb(128, Color.red(accent), Color.green(accent), Color.blue(accent))
+            )
+            val idleInactiveBg = GlassUi.solidRounded(this@SettingsActivity, Color.TRANSPARENT, 13f)
+            val focusBg = GlassUi.solidRounded(this@SettingsActivity, Color.WHITE, 13f)
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = if (active) GlassUi.solidRounded(
-                    this@SettingsActivity,
-                    Color.argb(52, Color.red(accent), Color.green(accent), Color.blue(accent)),
-                    13f,
-                    Color.argb(128, Color.red(accent), Color.green(accent), Color.blue(accent))
-                ) else GlassUi.solidRounded(this@SettingsActivity, Color.TRANSPARENT, 13f)
+                background = if (active) idleActiveBg else idleInactiveBg
                 setPadding(u(10), u(8), u(10), u(8))
                 isFocusable = true; isClickable = true
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(4) }
@@ -420,7 +441,7 @@ class SettingsActivity : Activity() {
                         updateSidebarHighlights()
                         renderContent()
                     }
-                    v.background = GlassUi.solidRounded(this@SettingsActivity, Color.WHITE, 13f)
+                    v.background = focusBg
                     label.typeface = uiFontBold
                     label.setTextColor(Color.parseColor("#0B1120"))
                     chev.drawable?.mutate()?.setTint(Color.parseColor("#0B1120"))
@@ -644,7 +665,7 @@ class SettingsActivity : Activity() {
                     addActionRow(group, R.drawable.ic_sync, "#0EA5E9", "Check for Updates", "Query GitHub Releases for newer signed APK builds", "Check") {
                         checkForUpdates()
                     }
-                    addActionRow(group, R.drawable.ic_check, "#14B8A6", "Version", "Rust Core + Liquid Glass Android TV Launcher", "v2.0.0") {}
+                    addActionRow(group, R.drawable.ic_check, "#14B8A6", "Version", "Rust Core + Liquid Glass Android TV Launcher", "v2.1.0") {}
                     addActionRow(group, R.drawable.ic_shield, "#64748B", "Architecture", "Pure Rust core (.so) + Native Kotlin TV UI", "Release") {}
                 }
             }
@@ -804,7 +825,7 @@ class SettingsActivity : Activity() {
 
     /** Exports config JSON to Download/GlassTvOsBackup with scoped-storage fallback. */
     private fun exportBackupToDownloads() {
-        saveConfig()
+        saveConfigNow(async = false)
         val payload = try { configFile.readText() } catch (_: Exception) { "{}" }
         val targetDirs = listOfNotNull(
             File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "GlassTvOsBackup"),
@@ -825,7 +846,7 @@ class SettingsActivity : Activity() {
 
     /** Queries GitHub Releases API for newer Glass TvOs signed builds. */
     private fun checkForUpdates() {
-        val currentVer = "2.0.0"
+        val currentVer = "2.1.0"
         Toast.makeText(this, "Checking GitHub Releases…", Toast.LENGTH_SHORT).show()
         thread(isDaemon = true) {
             var conn: HttpURLConnection? = null
@@ -1133,10 +1154,12 @@ class SettingsActivity : Activity() {
 
     private fun createBaseRow(iconRes: Int, badgeHex: String, title: String, subtitle: String): LinearLayout {
         val badgeColor = GlassUi.parseColorSafe(badgeHex, accentColor())
+        val idleBg = GlassUi.solidRounded(this@SettingsActivity, Color.TRANSPARENT, 14f)
+        val focusBg = GlassUi.glassPanel(this@SettingsActivity, 0.36f, 0.92f, 14f, accentHex(), "#FFFFFF", 1.8f)
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = GlassUi.solidRounded(this@SettingsActivity, Color.TRANSPARENT, 14f)
+            background = idleBg
             setPadding(u(12), u(10), u(14), u(10))
             isFocusable = true; isClickable = true
         }
@@ -1173,13 +1196,9 @@ class SettingsActivity : Activity() {
         row.setOnFocusChangeListener { v, hasFocus ->
             if (!reducedMotion()) {
                 v.animate().cancel()
-                v.animate().scaleX(if (hasFocus) 1.012f else 1f).scaleY(if (hasFocus) 1.012f else 1f).setDuration(115).start()
+                v.animate().scaleX(if (hasFocus) 1.012f else 1f).scaleY(if (hasFocus) 1.012f else 1f).setDuration(105).start()
             }
-            v.background = if (hasFocus) {
-                GlassUi.glassPanel(this@SettingsActivity, 0.36f, 0.92f, 14f, accentHex(), "#FFFFFF", 1.8f)
-            } else {
-                GlassUi.solidRounded(this@SettingsActivity, Color.TRANSPARENT, 14f)
-            }
+            v.background = if (hasFocus) focusBg else idleBg
         }
         return row
     }
