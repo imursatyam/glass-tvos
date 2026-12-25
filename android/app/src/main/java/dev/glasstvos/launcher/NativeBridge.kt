@@ -37,4 +37,7 @@ object NativeBridge {
     external fun nativeImportConfigJson(handle: Long, configJson: String): Boolean
     external fun nativePollRemoteCommand(handle: Long): String
     external fun nativeResetSafeMode(handle: Long)
+    external fun nativeSetThemeByName(handle: Long, name: String)
+    external fun nativeMoveDockApp(handle: Long, pkg: String, delta: Int): Boolean
+    external fun nativeSetAppLabel(handle: Long, pkg: String, label: String)
 }

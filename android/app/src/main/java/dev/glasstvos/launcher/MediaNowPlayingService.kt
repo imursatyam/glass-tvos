@@ -8,6 +8,54 @@ import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.view.KeyEvent
+import java.lang.ref.WeakReference
+import java.util.concurrent.CopyOnWriteArrayList
+
+data class InboxNotification(
+    val key: String,
+    val packageName: String,
+    val title: String,
+    val text: String,
+    val postedAt: Long,
+    val contentIntent: PendingIntent?
+)
+
+object NotificationInboxState {
+    val items = CopyOnWriteArrayList<InboxNotification>()
+    @Volatile private var serviceRef: WeakReference<MediaNowPlayingService>? = null
+
+    fun attach(service: MediaNowPlayingService?) {
+        serviceRef = if (service != null) WeakReference(service) else null
+    }
+
+    fun addOrUpdate(item: InboxNotification) {
+        items.removeAll { it.key == item.key }
+        items.add(0, item)
+        while (items.size > 10) {
+            items.removeAt(items.lastIndex)
+        }
+    }
+
+    fun removeByKey(key: String) {
+        items.removeAll { it.key == key }
+    }
+
+    fun dismiss(key: String) {
+        items.removeAll { it.key == key }
+        try {
+            serviceRef?.get()?.cancelNotification(key)
+        } catch (_: Exception) {}
+    }
+
+    fun clearAll() {
+        val snapshot = items.toList()
+        items.clear()
+        val svc = serviceRef?.get() ?: return
+        snapshot.forEach {
+            try { svc.cancelNotification(it.key) } catch (_: Exception) {}
+        }
+    }
+}
 
 object NowPlayingState {
     @Volatile var title: String = ""
@@ -43,6 +91,16 @@ object NowPlayingState {
 }
 
 class MediaNowPlayingService : NotificationListenerService() {
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        NotificationInboxState.attach(this)
+    }
+
+    override fun onListenerDisconnected() {
+        NotificationInboxState.attach(null)
+        super.onListenerDisconnected()
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val notif = sbn?.notification ?: return
         val extras = notif.extras ?: return
@@ -79,11 +137,31 @@ class MediaNowPlayingService : NotificationListenerService() {
                 NowPlayingState.nextIntent = next
                 NowPlayingState.isPlaying = playing || (playPause == null && prev == null && next == null)
             }
+            return
+        }
+
+        // Capture non-ongoing alerts for the Control Center Notification Inbox
+        val isOngoing = (notif.flags and Notification.FLAG_ONGOING_EVENT) != 0
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().trim()
+        if (!isOngoing && title.isNotEmpty() && sbn.packageName != packageName) {
+            NotificationInboxState.addOrUpdate(
+                InboxNotification(
+                    key = sbn.key,
+                    packageName = sbn.packageName.orEmpty(),
+                    title = title,
+                    text = text,
+                    postedAt = sbn.postTime,
+                    contentIntent = notif.contentIntent
+                )
+            )
         }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        if (sbn != null && sbn.packageName == NowPlayingState.packageName) {
+        if (sbn == null) return
+        NotificationInboxState.removeByKey(sbn.key)
+        if (sbn.packageName == NowPlayingState.packageName) {
             NowPlayingState.title = ""
             NowPlayingState.artist = ""
             NowPlayingState.packageName = ""

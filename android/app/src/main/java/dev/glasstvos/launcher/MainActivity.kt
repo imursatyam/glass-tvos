@@ -12,6 +12,9 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.media.tv.TvContract
+import android.media.tv.TvInputInfo
+import android.media.tv.TvInputManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -22,6 +25,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -55,13 +59,15 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Glass TvOs v1.5.0 — Polished tvOS 26–inspired Android TV launcher backed by Rust core.
- * Native 4K (3840x2160) ribbed smoked-glass wallpaper with display-matched decoding,
- * sleek resizable Floating Glass Dock (65%-125%, live slider in Control Center & Settings),
- * exact tvOS Control Center replica, dynamic focus glow, and whole two-pane SettingsActivity.
+ * Glass TvOs v2.0.0 — Polished tvOS 26–inspired Android TV launcher backed by Rust core.
+ * Native 4K (3840x2160) ribbed smoked-glass wallpaper, resizable reorderable Floating Glass Dock,
+ * continuous Dock↔Nav-Pill morph, rolling clock crossfade, live weather pill, HDMI/TV input switcher,
+ * Notification Inbox, Voice Search + media deep-links, exact tvOS Control Center replica,
+ * and whole two-pane SettingsActivity with clickable theme swatches, Hidden Apps Vault, and OTA update check.
  */
 class MainActivity : AppCompatActivity() {
 
+    private val VOICE_SEARCH_REQ = 4021
     private var nativeHandle: Long = 0L
     private val uiHandler = Handler(Looper.getMainLooper())
     private val iconCache = mutableMapOf<String, Drawable>()
@@ -71,6 +77,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var cachedWatchNext: List<WatchNextItem> = emptyList()
     private var lastWatchNextQueryMs: Long = 0L
     private var lastAmbientColor: Int = Color.parseColor("#38BDF8")
+    private var lastHeroMinuteKey: String = ""
 
     private lateinit var rootLayout: FrameLayout
     private lateinit var homeLayer: FrameLayout
@@ -815,16 +822,39 @@ class MainActivity : AppCompatActivity() {
                 heroTimeView.fontFeatureSettings = "tnum"
                 heroTimeView.typeface = uiFont; heroTimeView.setTextColor(Color.parseColor("#B8C7DC"))
             }
+
+            // Smooth rolling crossfade on minute tick when Reduced Motion is off
+            val minuteKey = "$clockStyle:$compactTime:$dayStr"
+            if (lastHeroMinuteKey.isNotEmpty() && lastHeroMinuteKey != minuteKey && !reducedMotion()) {
+                val rollTarget = if (clockStyle == "stacked_color") heroDayView else heroTimeView
+                rollTarget.animate().cancel()
+                rollTarget.alpha = 0f
+                rollTarget.translationY = u(8).toFloat()
+                rollTarget.animate().alpha(1f).translationY(0f).setDuration(320)
+                    .setInterpolator(OvershootInterpolator(1.05f)).start()
+            }
+            lastHeroMinuteKey = minuteKey
         }
 
         val showGlance = settings.optBoolean("show_glance_strip", true)
+        val showWeather = settings.optBoolean("show_weather_pill", true)
+        if (showWeather) {
+            WeatherHelper.fetchIfStale {
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing) updateClockAndHud()
+                }
+            }
+        }
         glanceStrip.visibility = if (showGlance) View.VISIBLE else View.GONE
         if (showGlance) {
             val profile = currentState.optString("active_profile_name", "Family")
+            val weather = if (showWeather && WeatherHelper.summary.isNotEmpty()) " • ${WeatherHelper.summary}" else ""
             val party = if (settings.optBoolean("party_guest_mode", false)) " • Guest" else ""
             val remote = if (settings.optBoolean("qr_remote_enabled", false)) " • Remote :8787" else ""
+            val alerts = if (settings.optBoolean("notifications_in_cc", true) && NotificationInboxState.items.isNotEmpty())
+                " • ${NotificationInboxState.items.size} Alerts" else ""
             val playing = if (NowPlayingState.title.isNotBlank()) " • ♪ ${NowPlayingState.title}" else ""
-            glanceStrip.text = "$profile$party$remote$playing"
+            glanceStrip.text = "$profile$weather$party$remote$alerts$playing"
         }
 
         val showPerf = settings.optBoolean("show_perf_hud", false)
@@ -927,26 +957,32 @@ class MainActivity : AppCompatActivity() {
         navLineBar.animate().cancel()
         dockContainer.animate().cancel()
 
+        val morphDur = if (reducedMotion()) 100L else 260L
         if (drawerOpen) {
             drawerOverlay.visibility = View.VISIBLE
-            drawerOverlay.animate().alpha(1f).setDuration(220).start()
+            drawerOverlay.animate().alpha(1f).setDuration(morphDur).start()
             drawerDimScrim.visibility = View.VISIBLE
-            drawerDimScrim.animate().alpha(1f).setDuration(220).start()
+            drawerDimScrim.animate().alpha(1f).setDuration(morphDur).start()
             if (morphNavLine) {
-                dockContainer.animate().alpha(0f).scaleX(0.65f).scaleY(0.45f).setDuration(190)
+                dockContainer.animate().alpha(0f).scaleX(0.42f).scaleY(0.16f).translationY(u(22).toFloat()).setDuration(morphDur)
                     .withEndAction { dockContainer.visibility = View.GONE }.start()
                 navLineBar.visibility = View.VISIBLE
-                navLineBar.animate().alpha(1f).scaleX(1f).setDuration(220).start()
+                navLineBar.translationY = u(-12).toFloat()
+                navLineBar.scaleX = 1.65f
+                navLineBar.animate().alpha(1f).scaleX(1f).translationY(0f).setDuration(morphDur)
+                    .setInterpolator(OvershootInterpolator(1.1f)).start()
             } else {
                 navLineBar.visibility = View.GONE
             }
         } else {
-            drawerOverlay.animate().alpha(0f).setDuration(180).withEndAction { drawerOverlay.visibility = View.GONE }.start()
-            drawerDimScrim.animate().alpha(0f).setDuration(180).withEndAction { drawerDimScrim.visibility = View.GONE }.start()
-            navLineBar.animate().alpha(0f).setDuration(150).withEndAction { navLineBar.visibility = View.GONE }.start()
+            drawerOverlay.animate().alpha(0f).setDuration(if (reducedMotion()) 90 else 190).withEndAction { drawerOverlay.visibility = View.GONE }.start()
+            drawerDimScrim.animate().alpha(0f).setDuration(if (reducedMotion()) 90 else 190).withEndAction { drawerDimScrim.visibility = View.GONE }.start()
+            navLineBar.animate().alpha(0f).scaleX(1.55f).translationY(u(-10).toFloat()).setDuration(if (reducedMotion()) 80 else 180)
+                .withEndAction { navLineBar.visibility = View.GONE }.start()
             if (showDockSetting) {
                 dockContainer.visibility = View.VISIBLE
-                dockContainer.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).start()
+                dockContainer.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).setDuration(morphDur)
+                    .setInterpolator(OvershootInterpolator(0.9f)).start()
             } else {
                 dockContainer.visibility = View.GONE
             }
@@ -1619,6 +1655,18 @@ class MainActivity : AppCompatActivity() {
         addCcTile(tileGrid, 9, R.drawable.ic_gamepad, "Gaming Hub", "Play", false) {
             toggleControlCenter(); showGamingHubModal()
         }
+        addCcTile(tileGrid, 10, R.drawable.ic_hdmi, "Inputs", "HDMI / TV", false) {
+            toggleControlCenter(); showHdmiInputsModal()
+        }
+        val notifOn = settings.optBoolean("notifications_in_cc", true)
+        val alertCount = NotificationInboxState.items.size
+        addCcTile(
+            tileGrid, 11, R.drawable.ic_bell, "Alerts",
+            if (!notifOn) "Off" else if (alertCount == 0) "Clear" else "$alertCount New",
+            notifOn && alertCount > 0
+        ) {
+            toggleControlCenter(); showNotificationInboxModal()
+        }
         controlCenterPanel.addView(tileGrid)
 
         // 4. Interactive Horizontal Night Dim Slider Pill (D-pad Left/Right adjusts dimmer live!)
@@ -2261,9 +2309,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAppManagerModal(pkg: String, label: String) {
         showGlassModal(label, { inner ->
+            inner.addView(modalRow("Move Left on Dock", R.drawable.ic_arrow_left) {
+                NativeBridge.nativeMoveDockApp(nativeHandle, pkg, -1)
+                saveConfigToDisk(); refreshStateFromRust(); renderDock(); renderDrawerGrid(); hideModal()
+            })
+            inner.addView(modalRow("Move Right on Dock", R.drawable.ic_arrow_right) {
+                NativeBridge.nativeMoveDockApp(nativeHandle, pkg, 1)
+                saveConfigToDisk(); refreshStateFromRust(); renderDock(); renderDrawerGrid(); hideModal()
+            })
             inner.addView(modalRow("Pin / Unpin to Dock", R.drawable.ic_home) {
                 NativeBridge.nativeTogglePinApp(nativeHandle, pkg)
                 saveConfigToDisk(); refreshStateFromRust(); renderDock(); renderDrawerGrid(); hideModal()
+            })
+            inner.addView(modalRow("Rename App Label", R.drawable.ic_edit) {
+                hideModal(); showRenameAppModal(pkg, label)
             })
             inner.addView(modalRow("Hide App from Drawer", R.drawable.ic_close) {
                 NativeBridge.nativeToggleHideApp(nativeHandle, pkg)
@@ -2280,8 +2339,176 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun showRenameAppModal(pkg: String, currentLabel: String) {
+        val input = glassInput("Enter custom label (blank resets)…", currentLabel)
+        showGlassModal("Rename App", { inner ->
+            inner.addView(input)
+            inner.addView(modalRow("Save Label", R.drawable.ic_check) {
+                if (nativeHandle != 0L) {
+                    NativeBridge.nativeSetAppLabel(nativeHandle, pkg, input.text.toString().trim())
+                    saveConfigToDisk(); refreshStateFromRust(); renderDock(); renderDrawerGrid()
+                }
+                hideModal()
+            })
+        }, input)
+    }
+
+    private fun showHdmiInputsModal() {
+        showGlassModal("HDMI & TV Inputs", { inner ->
+            val tim = getSystemService(Context.TV_INPUT_SERVICE) as? TvInputManager
+            val inputs = try {
+                tim?.tvInputList?.filter { it.isPassthroughInput }.orEmpty()
+            } catch (_: Exception) {
+                emptyList<TvInputInfo>()
+            }
+            if (inputs.isEmpty()) {
+                inner.addView(TextView(this).apply {
+                    text = "No HDMI or passthrough inputs reported on this device."
+                    textSize = sp(12.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
+                    setPadding(u(4), u(6), u(4), u(10))
+                })
+                inner.addView(modalRow("Open Display Settings", R.drawable.ic_display) {
+                    hideModal()
+                    GlassUi.openSystemAction(this, Settings.ACTION_DISPLAY_SETTINGS)
+                })
+            } else {
+                inputs.forEach { info ->
+                    val name = info.loadLabel(this)?.toString().orEmpty().ifBlank { info.id }
+                    val stateTxt = when (try { tim?.getInputState(info.id) } catch (_: Exception) { null }) {
+                        TvInputManager.INPUT_STATE_CONNECTED -> "Connected"
+                        TvInputManager.INPUT_STATE_CONNECTED_STANDBY -> "Standby"
+                        TvInputManager.INPUT_STATE_DISCONNECTED -> "No signal"
+                        else -> "Input"
+                    }
+                    inner.addView(modalRow(name, R.drawable.ic_hdmi, stateTxt) {
+                        hideModal()
+                        try {
+                            val uri = TvContract.buildChannelUriForPassthroughInput(info.id)
+                            startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            })
+                        } catch (_: Exception) {
+                            Toast.makeText(this, "Cannot switch to $name", Toast.LENGTH_SHORT).show()
+                        }
+                    })
+                }
+            }
+        })
+    }
+
+    private fun showNotificationInboxModal() {
+        showGlassModal("Notification Inbox", { inner ->
+            val alerts = NotificationInboxState.items.toList()
+            if (alerts.isEmpty()) {
+                inner.addView(TextView(this).apply {
+                    text = "You're all caught up. Enable Notification Access in Settings to receive TV alerts here."
+                    textSize = sp(12.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
+                    setPadding(u(4), u(6), u(4), u(10))
+                })
+                inner.addView(modalRow("Notification Access Settings", R.drawable.ic_bell) {
+                    hideModal()
+                    GlassUi.openSystemAction(this, Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                })
+            } else {
+                inner.addView(modalRow("Clear All (${alerts.size})", R.drawable.ic_close) {
+                    NotificationInboxState.clearAll()
+                    updateClockAndHud()
+                    hideModal()
+                })
+                alerts.forEach { n ->
+                    val subtitle = listOf(n.text, n.packageName.substringAfterLast('.'))
+                        .filter { it.isNotBlank() }.joinToString(" • ")
+                    inner.addView(modalRow(n.title, R.drawable.ic_bell, subtitle) {
+                        val pi = n.contentIntent
+                        NotificationInboxState.dismiss(n.key)
+                        updateClockAndHud()
+                        hideModal()
+                        if (pi != null) {
+                            try { pi.send() } catch (_: Exception) {}
+                        }
+                    })
+                }
+            }
+        })
+    }
+
+    private fun openMediaDeepLink(platform: String, query: String) {
+        val q = Uri.encode(query.trim())
+        val uri = when (platform) {
+            "youtube" -> Uri.parse("https://www.youtube.com/results?search_query=$q")
+            "plex" -> Uri.parse("https://app.plex.tv/desktop#!/search?query=$q")
+            "stremio" -> Uri.parse("stremio:///search?search=$q")
+            "jellyfin" -> Uri.parse("jellyfin://search?query=$q")
+            else -> Uri.parse("https://www.youtube.com/results?search_query=$q")
+        }
+        hideModal()
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+        } catch (_: Exception) {
+            Toast.makeText(this, "$platform is not installed for deep-links", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun launchVoiceSearch() {
+        try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to search Glass TvOs…")
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, VOICE_SEARCH_REQ)
+        } catch (_: Exception) {
+            Toast.makeText(this, "Voice search unavailable on this TV", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == VOICE_SEARCH_REQ && resultCode == RESULT_OK) {
+            val spoken = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+            if (spoken.isNotBlank()) showSearchModal(spoken)
+        }
+    }
+
     private fun showSearchModal(prefill: String = "") {
-        val input = glassInput("Search apps (try 'jf' for Jellyfin)…", prefill)
+        val input = glassInput("Search apps or movies (try 'jf')…", prefill).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = u(8) }
+        }
+        val micBtn = createCircleIconBtn(R.drawable.ic_mic, "Voice Search", sizeU = 38) {
+            launchVoiceSearch()
+        }
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(8) }
+            addView(input)
+            addView(micBtn, LinearLayout.LayoutParams(u(38), u(38)))
+        }
+        val chipsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(8) }
+        }
+        listOf("YouTube" to "youtube", "Plex" to "plex", "Jellyfin" to "jellyfin", "Stremio" to "stremio").forEach { (label, key) ->
+            val chip = TextView(this).apply {
+                text = label; textSize = sp(11f); typeface = uiFontBold; setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = GlassUi.glassPanel(this@MainActivity, 0.24f, 0.24f, 12f, "#FFFFFF")
+                setPadding(u(10), u(6), u(10), u(6))
+                isFocusable = true; isClickable = true
+                setOnClickListener {
+                    val q = input.text.toString().trim()
+                    if (q.isEmpty()) Toast.makeText(this@MainActivity, "Type or speak a title first", Toast.LENGTH_SHORT).show()
+                    else openMediaDeepLink(key, q)
+                }
+                setOnFocusChangeListener { v, hasFocus ->
+                    v.background = if (hasFocus) GlassUi.solidRounded(this@MainActivity, Color.WHITE, 12f)
+                    else GlassUi.glassPanel(this@MainActivity, 0.24f, 0.24f, 12f, "#FFFFFF")
+                    setTextColor(if (hasFocus) Color.parseColor("#0B1120") else Color.WHITE)
+                }
+            }
+            chipsRow.addView(chip, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = u(5) })
+        }
         val resultsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun updateResults(query: String) {
             resultsBox.removeAllViews()
@@ -2302,7 +2529,8 @@ class MainActivity : AppCompatActivity() {
             override fun afterTextChanged(s: Editable?) {}
         })
         showGlassModal("Search", { inner ->
-            inner.addView(input)
+            inner.addView(inputRow)
+            inner.addView(chipsRow)
             inner.addView(resultsBox)
             updateResults(prefill)
         }, input)

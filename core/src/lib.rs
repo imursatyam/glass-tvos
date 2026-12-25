@@ -288,6 +288,8 @@ pub struct LauncherSettings {
     pub gaming_hub_enabled: bool,
     pub reduced_motion: bool,
     pub dynamic_focus_glow: bool,
+    pub show_weather_pill: bool,
+    pub notifications_in_cc: bool,
     pub language: String,
     pub home_assistant_webhook: String,
 }
@@ -323,6 +325,8 @@ impl Default for LauncherSettings {
             gaming_hub_enabled: true,
             reduced_motion: false,
             dynamic_focus_glow: true,
+            show_weather_pill: true,
+            notifications_in_cc: true,
             language: "en".to_string(),
             home_assistant_webhook: String::new(),
         }
@@ -395,6 +399,7 @@ pub struct PersistentConfig {
     pub hidden_packages: Vec<String>,
     pub locked_packages: Vec<String>,
     pub custom_labels: HashMap<String, String>,
+    pub dock_order: Vec<String>,
     pub app_rules: HashMap<String, AppRule>,
     pub widgets: Vec<WidgetCard>,
 }
@@ -478,6 +483,7 @@ pub struct EngineSnapshot {
     pub profiles: Vec<ProfileView>,
     pub dock_apps: Vec<AppEntry>,
     pub gaming_apps: Vec<AppEntry>,
+    pub hidden_apps: Vec<AppEntry>,
     pub apps: Vec<AppEntry>,
     pub widgets: Vec<WidgetCard>,
     pub all_apps_count: usize,
@@ -590,6 +596,11 @@ fn url_decode(input: &str) -> String {
 
 pub struct GlassTvEngine {
     apps: Vec<AppEntry>,
+    pinned_packages: Vec<String>,
+    hidden_packages: Vec<String>,
+    locked_packages: Vec<String>,
+    custom_labels: HashMap<String, String>,
+    dock_order: Vec<String>,
     app_rules: HashMap<String, AppRule>,
     app_usage_minutes: HashMap<String, u32>,
     widgets: Vec<WidgetCard>,
@@ -643,6 +654,11 @@ impl GlassTvEngine {
 
         Self {
             apps: Vec::new(),
+            pinned_packages: Vec::new(),
+            hidden_packages: Vec::new(),
+            locked_packages: Vec::new(),
+            custom_labels: HashMap::new(),
+            dock_order: Vec::new(),
             app_rules: HashMap::new(),
             app_usage_minutes: HashMap::new(),
             widgets: Vec::new(),
@@ -687,16 +703,47 @@ impl GlassTvEngine {
     }
 
     pub fn set_apps(&mut self, mut apps: Vec<AppEntry>) {
+        // Re-apply any saved pins/hides/locks/custom labels onto the incoming app list.
+        for app in &mut apps {
+            if !self.pinned_packages.is_empty() || !self.hidden_packages.is_empty() || !self.locked_packages.is_empty() {
+                app.pinned = self.pinned_packages.contains(&app.package_name);
+                app.hidden = self.hidden_packages.contains(&app.package_name);
+                app.locked = self.locked_packages.contains(&app.package_name);
+            }
+            if let Some(custom) = self.custom_labels.get(&app.package_name) {
+                if !custom.trim().is_empty() {
+                    app.label = custom.clone();
+                }
+            }
+        }
         apps.sort_by(|a, b| {
             b.pinned
                 .cmp(&a.pinned)
                 .then_with(|| a.label.to_ascii_lowercase().cmp(&b.label.to_ascii_lowercase()))
         });
         self.apps = apps;
+        if self.pinned_packages.is_empty() && self.hidden_packages.is_empty() && self.locked_packages.is_empty() {
+            self.sync_metadata_from_apps();
+        }
         if self.focused_index >= self.visible_apps().len() {
             self.focused_index = self.visible_apps().len().saturating_sub(1);
         }
         self.update_sync_snapshot();
+    }
+
+    fn sync_metadata_from_apps(&mut self) {
+        if self.apps.is_empty() {
+            return;
+        }
+        self.pinned_packages = self.apps.iter().filter(|a| a.pinned).map(|a| a.package_name.clone()).collect();
+        self.hidden_packages = self.apps.iter().filter(|a| a.hidden).map(|a| a.package_name.clone()).collect();
+        self.locked_packages = self.apps.iter().filter(|a| a.locked).map(|a| a.package_name.clone()).collect();
+        self.dock_order.retain(|pkg| self.pinned_packages.contains(pkg));
+        for pkg in &self.pinned_packages {
+            if !self.dock_order.contains(pkg) {
+                self.dock_order.push(pkg.clone());
+            }
+        }
     }
 
     pub fn set_apps_json(&mut self, json: &str) -> Result<(), String> {
@@ -722,10 +769,21 @@ impl GlassTvEngine {
             .collect()
     }
 
+    pub fn hidden_apps(&self) -> Vec<AppEntry> {
+        self.apps.iter().filter(|a| a.hidden).cloned().collect()
+    }
+
     pub fn dock_apps(&self) -> Vec<AppEntry> {
         let visible = self.visible_apps();
-        let pinned: Vec<AppEntry> = visible.iter().filter(|a| a.pinned).take(6).cloned().collect();
+        let mut pinned: Vec<AppEntry> = visible.iter().filter(|a| a.pinned).cloned().collect();
         if !pinned.is_empty() {
+            pinned.sort_by_key(|a| {
+                self.dock_order
+                    .iter()
+                    .position(|p| p == &a.package_name)
+                    .unwrap_or(usize::MAX)
+            });
+            pinned.truncate(6);
             pinned
         } else {
             visible.into_iter().take(6).collect()
@@ -743,6 +801,10 @@ impl GlassTvEngine {
         self.theme = theme;
         self.last_action = Some(format!("theme:{}", theme.as_str()));
         self.update_sync_snapshot();
+    }
+
+    pub fn set_theme_by_name(&mut self, name: &str) {
+        self.set_theme(ThemePreset::from_str_lossy(name));
     }
 
     pub fn cycle_theme(&mut self) -> ThemePreset {
@@ -907,6 +969,14 @@ impl GlassTvEngine {
                 s.dynamic_focus_glow = !s.dynamic_focus_glow;
                 s.dynamic_focus_glow
             }
+            "show_weather_pill" => {
+                s.show_weather_pill = !s.show_weather_pill;
+                s.show_weather_pill
+            }
+            "notifications_in_cc" => {
+                s.notifications_in_cc = !s.notifications_in_cc;
+                s.notifications_in_cc
+            }
             _ => return false,
         };
         self.last_action = Some(format!("setting:{key}={new_val}"));
@@ -947,6 +1017,7 @@ impl GlassTvEngine {
         } else {
             false
         };
+        self.sync_metadata_from_apps();
         self.update_sync_snapshot();
         res
     }
@@ -955,9 +1026,14 @@ impl GlassTvEngine {
         let res = if let Some(app) = self.apps.iter_mut().find(|a| a.package_name == package_name) {
             app.hidden = !app.hidden;
             app.hidden
-        } else {
+        } else if let Some(pos) = self.hidden_packages.iter().position(|p| p == package_name) {
+            self.hidden_packages.remove(pos);
             false
+        } else {
+            self.hidden_packages.push(package_name.to_string());
+            true
         };
+        self.sync_metadata_from_apps();
         self.update_sync_snapshot();
         res
     }
@@ -969,8 +1045,51 @@ impl GlassTvEngine {
         } else {
             false
         };
+        self.sync_metadata_from_apps();
         self.update_sync_snapshot();
         res
+    }
+
+    pub fn move_dock_app(&mut self, package_name: &str, delta: i32) -> bool {
+        let current: Vec<String> = self.dock_apps().into_iter().map(|a| a.package_name).collect();
+        if current.len() < 2 {
+            return false;
+        }
+        // Ensure dock_order reflects current dock apps
+        let mut order = current;
+        let Some(pos) = order.iter().position(|p| p == package_name) else {
+            return false;
+        };
+        let target = (pos as i32 + delta).clamp(0, (order.len() - 1) as i32) as usize;
+        if target == pos {
+            return false;
+        }
+        order.swap(pos, target);
+        // Ensure all apps involved are marked pinned so custom order sticks
+        for pkg in &order {
+            if let Some(app) = self.apps.iter_mut().find(|a| &a.package_name == pkg) {
+                app.pinned = true;
+            }
+        }
+        self.dock_order = order;
+        self.sync_metadata_from_apps();
+        self.last_action = Some(format!("dock_move:{package_name}"));
+        self.update_sync_snapshot();
+        true
+    }
+
+    pub fn set_app_label(&mut self, package_name: &str, label: &str) {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            self.custom_labels.remove(package_name);
+        } else {
+            self.custom_labels.insert(package_name.to_string(), trimmed.to_string());
+            if let Some(app) = self.apps.iter_mut().find(|a| a.package_name == package_name) {
+                app.label = trimmed.to_string();
+            }
+        }
+        self.last_action = Some(format!("rename:{package_name}"));
+        self.update_sync_snapshot();
     }
 
     pub fn reset_safe_mode(&mut self) {
@@ -1063,29 +1182,42 @@ impl GlassTvEngine {
     }
 
     pub fn export_config_json(&self) -> String {
+        let pinned_packages = if self.apps.is_empty() {
+            self.pinned_packages.clone()
+        } else {
+            self.apps
+                .iter()
+                .filter(|a| a.pinned)
+                .map(|a| a.package_name.clone())
+                .collect()
+        };
+        let hidden_packages = if self.apps.is_empty() {
+            self.hidden_packages.clone()
+        } else {
+            self.apps
+                .iter()
+                .filter(|a| a.hidden)
+                .map(|a| a.package_name.clone())
+                .collect()
+        };
+        let locked_packages = if self.apps.is_empty() {
+            self.locked_packages.clone()
+        } else {
+            self.apps
+                .iter()
+                .filter(|a| a.locked)
+                .map(|a| a.package_name.clone())
+                .collect()
+        };
         let cfg = PersistentConfig {
             theme: Some(self.theme),
             settings: self.settings.clone(),
             active_profile_id: Some(self.profiles[self.active_profile_idx].id.clone()),
-            pinned_packages: self
-                .apps
-                .iter()
-                .filter(|a| a.pinned)
-                .map(|a| a.package_name.clone())
-                .collect(),
-            hidden_packages: self
-                .apps
-                .iter()
-                .filter(|a| a.hidden)
-                .map(|a| a.package_name.clone())
-                .collect(),
-            locked_packages: self
-                .apps
-                .iter()
-                .filter(|a| a.locked)
-                .map(|a| a.package_name.clone())
-                .collect(),
-            custom_labels: HashMap::new(),
+            pinned_packages,
+            hidden_packages,
+            locked_packages,
+            custom_labels: self.custom_labels.clone(),
+            dock_order: self.dock_order.clone(),
             app_rules: self.app_rules.clone(),
             widgets: self.widgets.clone(),
         };
@@ -1106,6 +1238,11 @@ impl GlassTvEngine {
         if let Some(pid) = cfg.active_profile_id {
             self.switch_profile(&pid);
         }
+        self.pinned_packages = cfg.pinned_packages.clone();
+        self.hidden_packages = cfg.hidden_packages.clone();
+        self.locked_packages = cfg.locked_packages.clone();
+        self.custom_labels = cfg.custom_labels.clone();
+        self.dock_order = cfg.dock_order.clone();
         self.app_rules = cfg.app_rules;
         self.widgets = cfg.widgets;
         for app in &mut self.apps {
@@ -1113,7 +1250,9 @@ impl GlassTvEngine {
             app.hidden = cfg.hidden_packages.contains(&app.package_name);
             app.locked = cfg.locked_packages.contains(&app.package_name);
             if let Some(label) = cfg.custom_labels.get(&app.package_name) {
-                app.label = label.clone();
+                if !label.trim().is_empty() {
+                    app.label = label.clone();
+                }
             }
         }
         self.update_sync_snapshot();
@@ -1347,7 +1486,7 @@ impl GlassTvEngine {
         let strings = LocalizedStrings::for_lang(&self.settings.language);
 
         EngineSnapshot {
-            version: "1.5.0".to_string(),
+            version: "2.0.0".to_string(),
             theme: self.theme,
             theme_style,
             settings: self.settings.clone(),
@@ -1375,6 +1514,7 @@ impl GlassTvEngine {
                 .collect(),
             dock_apps,
             gaming_apps,
+            hidden_apps: self.hidden_apps(),
             apps: visible,
             widgets: self.widgets.clone(),
             all_apps_count: self.apps.len(),
@@ -1837,6 +1977,53 @@ mod android_jni {
             engine.reset_safe_mode();
         }
     }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetThemeByName(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        name: JString,
+    ) {
+        let n = jstr_to_string(&mut env, &name);
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.set_theme_by_name(&n);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeMoveDockApp(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        pkg: JString,
+        delta: jint,
+    ) -> jboolean {
+        let p = jstr_to_string(&mut env, &pkg);
+        if unsafe { engine_mut(handle) }
+            .map(|e| e.move_dock_app(&p, delta))
+            .unwrap_or(false)
+        {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetAppLabel(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        pkg: JString,
+        label: JString,
+    ) {
+        let p = jstr_to_string(&mut env, &pkg);
+        let l = jstr_to_string(&mut env, &label);
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.set_app_label(&p, &l);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1936,5 +2123,41 @@ mod tests {
     #[test]
     fn url_decode_works() {
         assert_eq!(url_decode("https%3A%2F%2Fexample.com%2Fa+b"), "https://example.com/a b");
+    }
+
+    #[test]
+    fn dock_reorder_rename_and_theme_by_name() {
+        let mut engine = GlassTvEngine::new();
+        engine.set_apps(sample_apps());
+        engine.set_theme_by_name("midnight_rose");
+        assert_eq!(engine.snapshot().theme, ThemePreset::MidnightRose);
+
+        engine.set_app_label("com.example.jellyfin", "Home Cinema");
+        assert_eq!(engine.dock_apps()[0].label, "Home Cinema");
+
+        // Pin RetroArch so the dock has 2 pinned apps, then move it left into position 0
+        assert!(engine.toggle_pin_app("com.retroarch"));
+        assert!(engine.move_dock_app("com.retroarch", -1));
+        assert_eq!(engine.dock_apps()[0].package_name, "com.retroarch");
+        assert_eq!(engine.dock_apps()[1].package_name, "com.example.jellyfin");
+
+        // Hide an app and verify hidden_apps snapshot
+        assert!(engine.toggle_hide_app("com.example.settings"));
+        assert_eq!(engine.snapshot().hidden_apps.len(), 1);
+        assert_eq!(engine.snapshot().hidden_apps[0].package_name, "com.example.settings");
+
+        // Export -> import into an empty engine (like SettingsActivity) -> re-export must NOT wipe metadata
+        let saved = engine.export_config_json();
+        let mut settings_only = GlassTvEngine::new();
+        settings_only.import_config_json(&saved).unwrap();
+        let resaved = settings_only.export_config_json();
+
+        let mut fresh = GlassTvEngine::new();
+        fresh.import_config_json(&resaved).unwrap();
+        fresh.set_apps(sample_apps());
+        assert_eq!(fresh.snapshot().theme, ThemePreset::MidnightRose);
+        assert_eq!(fresh.dock_apps()[0].package_name, "com.retroarch");
+        assert_eq!(fresh.dock_apps()[1].label, "Home Cinema");
+        assert_eq!(fresh.snapshot().hidden_apps.len(), 1);
     }
 }

@@ -3,12 +3,14 @@ package dev.glasstvos.launcher
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -26,19 +28,22 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Glass TvOs v1.5.0 — Full-screen tvOS 26–style two-pane Settings app.
+ * Glass TvOs v2.0.0 — Full-screen tvOS 26–style two-pane Settings app.
  * Features colored tvOS icon badges, grouped inset glass cards with hairline dividers,
- * live interactive Hero Previews (Theme Swatch Picker, Clock Preview, OS Status),
- * D-pad Left/Right Night Dim slider, Reduced Motion & Dynamic Focus Glow toggles,
- * smooth sidebar auto-preview, and direct access to all Android TV OS Settings screens.
+ * clickable 8-swatch Theme Hero Picker, live Clock & Dock previews, Hidden Apps Vault,
+ * D-pad Left/Right Night Dim & Dock Size sliders, Live Weather & Notifications toggles,
+ * backup to Downloads, in-app GitHub Releases update check, and direct Android TV OS Settings.
  */
 class SettingsActivity : Activity() {
 
@@ -255,7 +260,7 @@ class SettingsActivity : Activity() {
             text = "Settings"; textSize = sp(19f); typeface = uiFontBold; setTextColor(Color.WHITE)
         })
         titleCol.addView(TextView(this).apply {
-            text = "Glass TvOs v1.5.0"; textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
+            text = "Glass TvOs v2.0.0"; textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
         })
         header.addView(backBtn)
         header.addView(titleCol)
@@ -518,9 +523,11 @@ class SettingsActivity : Activity() {
                     addToggleRow(group, R.drawable.ic_play, "#F43F5E", "Top Shelf (Continue Watching)", "Show Watch Next / Now Playing resume card above Dock", "show_top_shelf", settings)
                 }
                 addSection("STATUS & OVERLAYS") { group ->
-                    addToggleRow(group, R.drawable.ic_user, "#14B8A6", "Live Glance Strip", "Show active profile, guest status, and Now Playing pill", "show_glance_strip", settings)
+                    addToggleRow(group, R.drawable.ic_user, "#14B8A6", "Live Glance Strip", "Show active profile, weather, alerts, and Now Playing pill", "show_glance_strip", settings)
+                    addToggleRow(group, R.drawable.ic_cloud, "#38BDF8", "Live Weather Pill", "Keyless hourly weather temperature inside Glance Strip", "show_weather_pill", settings)
                     addToggleRow(group, R.drawable.ic_memory, "#10B981", "Performance HUD", "Show live RAM and free storage overlay in top-right", "show_perf_hud", settings)
                 }
+                addHiddenAppsVaultSection()
             }
             "clock" -> {
                 addClockHeroPreview(clockStyle, settings.optBoolean("use_24h_clock", false))
@@ -542,6 +549,7 @@ class SettingsActivity : Activity() {
             "media" -> {
                 addSection("MEDIA & INTEGRATIONS") { group ->
                     addToggleRow(group, R.drawable.ic_play, "#F43F5E", "Watch Next Integration", "Pull Continue Watching metadata from Android TV apps", "watch_next_enabled", settings)
+                    addToggleRow(group, R.drawable.ic_bell, "#6366F1", "Notifications in Control Center", "Capture non-media TV alerts into Alerts inbox", "notifications_in_cc", settings)
                     addToggleRow(group, R.drawable.ic_gamepad, "#8B5CF6", "Retro & Cloud Gaming Hub", "Group emulators, RetroArch, Moonlight & Steam Link", "gaming_hub_enabled", settings)
                     addToggleRow(group, R.drawable.ic_usb, "#F59E0B", "USB / Storage Auto-Prompt", "Show glass toast pill when USB drives attach", "usb_prompt_enabled", settings)
                     addToggleRow(group, R.drawable.ic_qr, "#0EA5E9", "Phone Companion Web Remote", "Host local Wi-Fi touchpad, upload & search server (:8787)", "qr_remote_enabled", settings)
@@ -550,7 +558,7 @@ class SettingsActivity : Activity() {
                     addActionRow(group, R.drawable.ic_accessibility, "#10B981", "Home Button Remap Service", "Override Google TV / Fire OS Home button without stock flash", "Enable") {
                         GlassUi.openSystemAction(this, Settings.ACTION_ACCESSIBILITY_SETTINGS)
                     }
-                    addActionRow(group, R.drawable.ic_bell, "#6366F1", "Media Notification Access", "Enable live Now Playing track & transport controls", "Enable") {
+                    addActionRow(group, R.drawable.ic_bell, "#6366F1", "Media Notification Access", "Enable live Now Playing track, controls & Alerts inbox", "Enable") {
                         GlassUi.openSystemAction(this, Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                     }
                 }
@@ -619,9 +627,8 @@ class SettingsActivity : Activity() {
                             saveConfig(); refreshState(); renderContent()
                         }
                     }
-                    addActionRow(group, R.drawable.ic_download, "#10B981", "Export Config Backup", "Save settings, dock pins & profiles to JSON", "Save") {
-                        saveConfig()
-                        Toast.makeText(this, "Saved to ${configFile.absolutePath}", Toast.LENGTH_LONG).show()
+                    addActionRow(group, R.drawable.ic_download, "#10B981", "Backup Config to Downloads", "Export settings, dock order, pins & labels to shared storage", "Backup") {
+                        exportBackupToDownloads()
                     }
                     addActionRow(group, R.drawable.ic_palette, "#6366F1", "Export Shareable Theme", "Write current Glass theme JSON next to config", "Export") {
                         if (nativeHandle != 0L) {
@@ -633,8 +640,11 @@ class SettingsActivity : Activity() {
                         }
                     }
                 }
-                addSection("ABOUT GLASS TVOS") { group ->
-                    addActionRow(group, R.drawable.ic_sync, "#14B8A6", "Version", "Rust Core + Liquid Glass Android TV Launcher", "v1.5.0") {}
+                addSection("UPDATES & ABOUT GLASS TVOS") { group ->
+                    addActionRow(group, R.drawable.ic_sync, "#0EA5E9", "Check for Updates", "Query GitHub Releases for newer signed APK builds", "Check") {
+                        checkForUpdates()
+                    }
+                    addActionRow(group, R.drawable.ic_check, "#14B8A6", "Version", "Rust Core + Liquid Glass Android TV Launcher", "v2.0.0") {}
                     addActionRow(group, R.drawable.ic_shield, "#64748B", "Architecture", "Pure Rust core (.so) + Native Kotlin TV UI", "Release") {}
                 }
             }
@@ -674,14 +684,15 @@ class SettingsActivity : Activity() {
         }
     }
 
-    /** Live interactive theme accent swatch bar (click any swatch to cycle/preview immediately). */
+    /** Live interactive theme accent swatch bar (click any swatch to switch theme immediately). */
     private fun addThemeHeroPreview(activeThemeName: String) {
-        val accent = accentColor()
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GlassUi.glassPanel(this@SettingsActivity, 0.34f, 0.26f, 20f, accentHex())
             setPadding(u(16), u(14), u(16), u(14))
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(10) }
+            clipChildren = false
+            clipToPadding = false
         }
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -701,24 +712,173 @@ class SettingsActivity : Activity() {
         val swatchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, u(10), 0, 0)
+            clipChildren = false
+            clipToPadding = false
         }
-        val presets = listOf("#38BDF8", "#818CF8", "#2DD4BF", "#34D399", "#F472B6", "#FB923C", "#FBBF24", "#CBD5E1")
-        presets.forEach { hex ->
+        val presets = listOf(
+            Triple("glass", "#38BDF8", "Glass"),
+            Triple("cinema", "#60A5FA", "Cinema"),
+            Triple("minimal", "#E2E8F0", "Minimal"),
+            Triple("aurora", "#2DD4BF", "Aurora"),
+            Triple("midnight_rose", "#F472B6", "Midnight Rose"),
+            Triple("emerald", "#34D399", "Emerald"),
+            Triple("festival_warm", "#F59E0B", "Festival Lantern"),
+            Triple("monsoon_blue", "#0EA5E9", "Monsoon Rain")
+        )
+        val activeKey = state.optString("theme", "glass")
+        presets.forEach { (key, hex, label) ->
             val col = GlassUi.parseColorSafe(hex)
-            val isMatch = hex.equals(accentHex(), ignoreCase = true)
-            swatchRow.addView(View(this).apply {
+            val isMatch = key == activeKey
+            val swatch = FrameLayout(this).apply {
+                contentDescription = label
                 background = GlassUi.solidRounded(
                     this@SettingsActivity,
                     col,
-                    12f,
-                    if (isMatch) Color.WHITE else Color.argb(60, 255, 255, 255),
-                    if (isMatch) 2.2f else 1f
+                    14f,
+                    if (isMatch) Color.WHITE else Color.argb(72, 255, 255, 255),
+                    if (isMatch) 2.4f else 1f
                 )
-                layoutParams = LinearLayout.LayoutParams(u(24), u(24)).apply { marginEnd = u(8) }
-            })
+                isFocusable = true
+                isClickable = true
+                if (isMatch) {
+                    addView(GlassUi.tintedIcon(this@SettingsActivity, R.drawable.ic_check, Color.parseColor("#0B1120"), 14).apply {
+                        (layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER
+                    })
+                }
+                setOnClickListener {
+                    if (nativeHandle != 0L) {
+                        NativeBridge.nativeSetThemeByName(nativeHandle, key)
+                        saveConfig(); refreshState(); renderSidebar(); renderContent()
+                    }
+                }
+                setOnFocusChangeListener { v, hasFocus ->
+                    v.animate().cancel()
+                    v.animate().scaleX(if (hasFocus) 1.18f else 1f).scaleY(if (hasFocus) 1.18f else 1f).setDuration(120).start()
+                    v.background = GlassUi.solidRounded(
+                        this@SettingsActivity,
+                        col,
+                        14f,
+                        if (hasFocus || isMatch) Color.WHITE else Color.argb(72, 255, 255, 255),
+                        if (hasFocus) 3.0f else if (isMatch) 2.4f else 1f
+                    )
+                }
+                layoutParams = LinearLayout.LayoutParams(u(28), u(28)).apply { marginEnd = u(8) }
+            }
+            swatchRow.addView(swatch)
         }
         card.addView(swatchRow)
         contentList.addView(card)
+    }
+
+    /** Lists hidden apps from config and lets users unhide them directly in Settings. */
+    private fun addHiddenAppsVaultSection() {
+        val hiddenPkgs = try {
+            val cfg = if (configFile.exists()) JSONObject(configFile.readText()) else JSONObject()
+            val arr = cfg.optJSONArray("hidden_packages") ?: JSONArray()
+            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        addSection("HIDDEN APPS VAULT") { group ->
+            if (hiddenPkgs.isEmpty()) {
+                addActionRow(group, R.drawable.ic_shield, "#64748B", "No Hidden Apps", "Long-press OK on any app tile to hide it from the drawer", "Empty") {}
+            } else {
+                hiddenPkgs.forEach { pkg ->
+                    val label = try {
+                        val ai = packageManager.getApplicationInfo(pkg, 0)
+                        packageManager.getApplicationLabel(ai).toString()
+                    } catch (_: Exception) {
+                        pkg.substringAfterLast('.')
+                    }
+                    addActionRow(group, R.drawable.ic_lock, "#F43F5E", label, pkg, "Unhide") {
+                        if (nativeHandle != 0L) {
+                            NativeBridge.nativeToggleHideApp(nativeHandle, pkg)
+                            saveConfig(); refreshState(); renderContent()
+                            Toast.makeText(this, "Restored $label to App Drawer", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Exports config JSON to Download/GlassTvOsBackup with scoped-storage fallback. */
+    private fun exportBackupToDownloads() {
+        saveConfig()
+        val payload = try { configFile.readText() } catch (_: Exception) { "{}" }
+        val targetDirs = listOfNotNull(
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "GlassTvOsBackup"),
+            getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(it, "GlassTvOsBackup") },
+            filesDir
+        )
+        for (dir in targetDirs) {
+            try {
+                if (!dir.exists()) dir.mkdirs()
+                val outFile = File(dir, "glass_tvos_config.json")
+                outFile.writeText(payload)
+                Toast.makeText(this, "Backup saved: ${outFile.absolutePath}", Toast.LENGTH_LONG).show()
+                return
+            } catch (_: Exception) {}
+        }
+        Toast.makeText(this, "Saved internally to ${configFile.absolutePath}", Toast.LENGTH_LONG).show()
+    }
+
+    /** Queries GitHub Releases API for newer Glass TvOs signed builds. */
+    private fun checkForUpdates() {
+        val currentVer = "2.0.0"
+        Toast.makeText(this, "Checking GitHub Releases…", Toast.LENGTH_SHORT).show()
+        thread(isDaemon = true) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL("https://api.github.com/repos/imursatyam/glass-tvos/releases/latest").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "GlassTvOs/$currentVer")
+                }
+                if (conn.responseCode == 200) {
+                    val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    val tag = obj.optString("tag_name", "v$currentVer").removePrefix("v")
+                    val htmlUrl = obj.optString("html_url", "https://github.com/imursatyam/glass-tvos/releases/latest")
+                    val apkUrl = obj.optJSONArray("assets")?.let { arr ->
+                        (0 until arr.length())
+                            .mapNotNull { arr.optJSONObject(it) }
+                            .firstOrNull { it.optString("name").endsWith(".apk") }
+                            ?.optString("browser_download_url")
+                    }
+                    val newer = isNewerSemver(tag, currentVer)
+                    runOnUiThread {
+                        if (newer) {
+                            Toast.makeText(this, "Update v$tag available! Opening release…", Toast.LENGTH_LONG).show()
+                            try {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl ?: htmlUrl)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                })
+                            } catch (_: Exception) {}
+                        } else {
+                            Toast.makeText(this, "You're up to date (v$currentVer)", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } else {
+                    runOnUiThread { Toast.makeText(this, "GitHub check failed (HTTP ${conn.responseCode})", Toast.LENGTH_SHORT).show() }
+                }
+            } catch (_: Exception) {
+                runOnUiThread { Toast.makeText(this, "No internet connection for update check", Toast.LENGTH_SHORT).show() }
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun isNewerSemver(remote: String, current: String): Boolean {
+        val r = remote.split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val c = current.split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(r.size, c.size)) {
+            val rv = r.getOrElse(i) { 0 }
+            val cv = c.getOrElse(i) { 0 }
+            if (rv != cv) return rv > cv
+        }
+        return false
     }
 
     /** Live mini preview of the selected Home Clock face with tabular numerals. */
