@@ -175,6 +175,7 @@ class GlassDreamService : DreamService() {
         if (clockStyle == "stacked_color") {
             dayText = TextView(this).apply {
                 textSize = GlassUi.sp(this@GlassDreamService, 58f); letterSpacing = 0.02f
+                fontFeatureSettings = "tnum"
                 setTextColor(Color.WHITE); typeface = uiBold; gravity = Gravity.CENTER; includeFontPadding = false
             }
             dateText = TextView(this).apply {
@@ -197,8 +198,9 @@ class GlassDreamService : DreamService() {
                 setPadding(0, GlassUi.u(this@GlassDreamService, 11), 0, GlassUi.u(this@GlassDreamService, 8))
             }
             timeText = TextView(this).apply {
-                textSize = GlassUi.sp(this@GlassDreamService, 13f); letterSpacing = 0.16f
-                setTextColor(Color.parseColor("#9FB2CE")); typeface = uiFont; gravity = Gravity.CENTER
+                textSize = GlassUi.sp(this@GlassDreamService, 13.5f); letterSpacing = 0.16f
+                fontFeatureSettings = "tnum"
+                setTextColor(Color.parseColor("#B8C7DC")); typeface = uiFont; gravity = Gravity.CENTER
             }
         }
 

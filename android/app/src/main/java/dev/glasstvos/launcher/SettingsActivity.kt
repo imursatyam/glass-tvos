@@ -23,9 +23,10 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Dedicated full-screen tvOS-style two-pane Settings screen (v1.2.0).
- * Uses 960x540 design-grid scaling, cross-version pre-blurred wallpaper backdrop,
- * animated pill switches, dynamic theme accents, and direct Android TV OS Settings access.
+ * Dedicated full-screen tvOS-style two-pane Settings screen (v1.3.0).
+ * Adheres to tvOS HIG / Android TV guidelines: 42x28u safe area, 11.5sp+ TV legibility,
+ * auto-preview sidebar focus, predictable left/right D-pad routing, unclipped focus zoom,
+ * animated translationX pill switches, and direct Android TV OS Settings access.
  */
 class SettingsActivity : Activity() {
 
@@ -36,9 +37,12 @@ class SettingsActivity : Activity() {
     private lateinit var uiFont: Typeface
     private lateinit var uiFontBold: Typeface
     private lateinit var sidebarList: LinearLayout
+    private lateinit var contentScroll: ScrollView
     private lateinit var contentList: LinearLayout
     private lateinit var contentTitle: TextView
     private lateinit var contentSubtitle: TextView
+    private val sidebarRowViews = mutableListOf<LinearLayout>()
+    private var firstContentRow: View? = null
 
     private val configFile: File by lazy { File(filesDir, "glass_tvos_config.json") }
 
@@ -145,14 +149,19 @@ class SettingsActivity : Activity() {
         root.addView(bg, FrameLayout.LayoutParams(-1, -1))
         thread {
             val blurred = GlassUi.loadBlurredResource(this, R.drawable.bg_glass_wallpaper, radius = 14)
-            if (blurred != null) runOnUiThread { bg.setImageBitmap(blurred) }
+            if (blurred != null) runOnUiThread {
+                if (!isDestroyed && !isFinishing) bg.setImageBitmap(blurred)
+            }
         }
 
         root.addView(View(this).apply { setBackgroundColor(Color.parseColor("#9A040710")) }, FrameLayout.LayoutParams(-1, -1))
 
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(u(28), u(22), u(28), u(22))
+            // tvOS HIG (80/60pt -> 40/30u) & Android TV 5% overscan safe area
+            setPadding(u(42), u(28), u(42), u(28))
+            clipChildren = false
+            clipToPadding = false
         }
 
         val sidebarPanel = LinearLayout(this).apply {
@@ -169,7 +178,7 @@ class SettingsActivity : Activity() {
         val backBtn = FrameLayout(this).apply {
             background = GlassUi.glassPanel(this@SettingsActivity, 0.20f, 0.24f, 11f, "#FFFFFF")
             isFocusable = true; isClickable = true
-            layoutParams = LinearLayout.LayoutParams(u(32), u(32))
+            layoutParams = LinearLayout.LayoutParams(u(34), u(34))
             val bIcon = GlassUi.tintedIcon(this@SettingsActivity, R.drawable.ic_back, Color.WHITE, 16).apply {
                 (layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER
             }
@@ -183,7 +192,7 @@ class SettingsActivity : Activity() {
         }
         header.addView(backBtn)
         header.addView(TextView(this).apply {
-            text = "Settings"; textSize = sp(19f); typeface = uiFontBold; setTextColor(Color.WHITE)
+            text = "Settings"; textSize = sp(20f); typeface = uiFontBold; setTextColor(Color.WHITE)
             setPadding(u(10), 0, 0, 0)
         })
         sidebarPanel.addView(header)
@@ -202,7 +211,7 @@ class SettingsActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = u(8) }
             val ic = GlassUi.tintedIcon(this@SettingsActivity, R.drawable.ic_external, Color.WHITE, 14)
             val tx = TextView(this@SettingsActivity).apply {
-                text = "Open Android Settings"; textSize = sp(11.5f); typeface = uiFontBold; setTextColor(Color.WHITE)
+                text = "Open Android Settings"; textSize = sp(12f); typeface = uiFontBold; setTextColor(Color.WHITE)
                 setPadding(u(8), 0, 0, 0)
             }
             addView(ic); addView(tx)
@@ -216,24 +225,36 @@ class SettingsActivity : Activity() {
         }
         sidebarPanel.addView(mainOsBtn)
 
-        body.addView(sidebarPanel, LinearLayout.LayoutParams(u(256), -1))
+        body.addView(sidebarPanel, LinearLayout.LayoutParams(u(252), -1))
 
         val rightPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GlassUi.glassPanel(this@SettingsActivity, 0.48f, 0.22f, 22f, "#080D1B")
-            setPadding(u(24), u(20), u(24), u(16))
+            setPadding(u(20), u(18), u(20), u(14))
             layoutParams = LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = u(16) }
         }
-        contentTitle = TextView(this).apply { textSize = sp(21f); typeface = uiFontBold; setTextColor(Color.WHITE) }
+        contentTitle = TextView(this).apply {
+            textSize = sp(22f); typeface = uiFontBold; setTextColor(Color.WHITE)
+            setPadding(u(6), 0, u(6), 0)
+        }
         contentSubtitle = TextView(this).apply {
-            textSize = sp(11.5f); typeface = uiFont; setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(0, u(3), 0, u(14))
+            textSize = sp(12f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
+            setPadding(u(6), u(3), u(6), u(12))
         }
         rightPanel.addView(contentTitle)
         rightPanel.addView(contentSubtitle)
 
-        val contentScroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
-        contentList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        contentScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            clipChildren = false
+            clipToPadding = false
+        }
+        contentList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(u(6), u(4), u(6), u(10))
+            clipChildren = false
+            clipToPadding = false
+        }
         contentScroll.addView(contentList)
         rightPanel.addView(contentScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
@@ -244,6 +265,7 @@ class SettingsActivity : Activity() {
 
     private fun renderSidebar() {
         sidebarList.removeAllViews()
+        sidebarRowViews.clear()
         val accent = accentColor()
         categories.forEachIndexed { idx, cat ->
             val active = idx == selectedCategory
@@ -262,41 +284,73 @@ class SettingsActivity : Activity() {
             }
             val icon = GlassUi.tintedIcon(this, cat.iconRes, if (active) accent else Color.parseColor("#CBD5E1"), 16)
             val label = TextView(this).apply {
-                text = cat.title; textSize = sp(12.5f)
+                text = cat.title; textSize = sp(13f)
                 typeface = if (active) uiFontBold else uiFont
                 setTextColor(if (active) Color.WHITE else Color.parseColor("#CBD5E1"))
                 setPadding(u(10), 0, 0, 0)
+                maxLines = 1
             }
             row.addView(icon); row.addView(label)
+            row.tag = Pair(icon, label)
             row.setOnClickListener {
-                selectedCategory = idx
-                renderSidebar()
-                renderContent()
+                if (selectedCategory != idx) {
+                    selectedCategory = idx
+                    updateSidebarHighlights()
+                    renderContent()
+                }
+                contentScroll.post { firstContentRow?.requestFocus() }
+            }
+            row.setOnKeyListener { _, keyCode, event ->
+                if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    firstContentRow?.requestFocus()
+                    true
+                } else false
             }
             row.setOnFocusChangeListener { v, hasFocus ->
                 if (hasFocus) {
+                    if (selectedCategory != idx) {
+                        selectedCategory = idx
+                        updateSidebarHighlights()
+                        renderContent()
+                    }
                     v.background = GlassUi.solidRounded(this@SettingsActivity, Color.WHITE, 12f)
                     label.setTextColor(Color.parseColor("#0B1120"))
                     icon.drawable?.mutate()?.setTint(Color.parseColor("#0B1120"))
                 } else {
-                    val isSel = idx == selectedCategory
-                    val ac = accentColor()
-                    v.background = if (isSel) GlassUi.solidRounded(
-                        this@SettingsActivity,
-                        Color.argb(48, Color.red(ac), Color.green(ac), Color.blue(ac)),
-                        12f,
-                        Color.argb(120, Color.red(ac), Color.green(ac), Color.blue(ac))
-                    ) else GlassUi.solidRounded(this@SettingsActivity, Color.TRANSPARENT, 12f)
-                    label.setTextColor(if (isSel) Color.WHITE else Color.parseColor("#CBD5E1"))
-                    icon.drawable?.mutate()?.setTint(if (isSel) ac else Color.parseColor("#CBD5E1"))
+                    applySidebarRowIdle(idx, v, icon, label)
                 }
             }
+            sidebarRowViews.add(row)
             sidebarList.addView(row)
         }
     }
 
+    @Suppress("UNCHECKED_CAST")
+    private fun updateSidebarHighlights() {
+        sidebarRowViews.forEachIndexed { idx, row ->
+            val pair = row.tag as? Pair<ImageView, TextView> ?: return@forEachIndexed
+            if (!row.hasFocus()) applySidebarRowIdle(idx, row, pair.first, pair.second)
+        }
+    }
+
+    private fun applySidebarRowIdle(idx: Int, v: View, icon: ImageView, label: TextView) {
+        val isSel = idx == selectedCategory
+        val ac = accentColor()
+        v.background = if (isSel) GlassUi.solidRounded(
+            this@SettingsActivity,
+            Color.argb(48, Color.red(ac), Color.green(ac), Color.blue(ac)),
+            12f,
+            Color.argb(120, Color.red(ac), Color.green(ac), Color.blue(ac))
+        ) else GlassUi.solidRounded(this@SettingsActivity, Color.TRANSPARENT, 12f)
+        label.typeface = if (isSel) uiFontBold else uiFont
+        label.setTextColor(if (isSel) Color.WHITE else Color.parseColor("#CBD5E1"))
+        icon.drawable?.mutate()?.setTint(if (isSel) ac else Color.parseColor("#CBD5E1"))
+    }
+
     private fun renderContent() {
         contentList.removeAllViews()
+        firstContentRow = null
+        contentScroll.scrollTo(0, 0)
         val cat = categories[selectedCategory]
         contentTitle.text = cat.title
         contentSubtitle.text = cat.subtitle
@@ -405,7 +459,7 @@ class SettingsActivity : Activity() {
                     saveConfig()
                     Toast.makeText(this, "Saved to ${configFile.absolutePath}", Toast.LENGTH_LONG).show()
                 }
-                addActionRow(R.drawable.ic_sync, "Version", "Glass TvOs v1.2.0 • Rust Core + Liquid Glass Android TV UI", "v1.2.0") {}
+                addActionRow(R.drawable.ic_sync, "Version", "Glass TvOs v1.3.0 • Rust Core + Liquid Glass Android TV UI", "v1.3.0") {}
             }
         }
     }
@@ -415,8 +469,9 @@ class SettingsActivity : Activity() {
         val row = createBaseRow(iconRes, title, subtitle)
         val sw = GlassUi.createSwitch(this, isOn, accentColor())
         row.addView(sw)
-        row.setOnClickListener {
+        row.setOnClickListener { v ->
             if (nativeHandle == 0L) return@setOnClickListener
+            animatePress(v)
             val nowOn = NativeBridge.nativeToggleSetting(nativeHandle, key)
             saveConfig()
             refreshState()
@@ -428,14 +483,24 @@ class SettingsActivity : Activity() {
     private fun addActionRow(iconRes: Int, title: String, subtitle: String, value: String, onClick: () -> Unit) {
         val row = createBaseRow(iconRes, title, subtitle)
         val valView = TextView(this).apply {
-            text = value; textSize = sp(11.5f); typeface = uiFontBold; setTextColor(accentColor())
+            text = value; textSize = sp(12f); typeface = uiFontBold; setTextColor(accentColor())
             setPadding(u(10), 0, u(5), 0)
         }
-        val chev = GlassUi.tintedIcon(this, R.drawable.ic_chevron_right, Color.parseColor("#94A3B8"), 14)
+        val chev = GlassUi.tintedIcon(this, R.drawable.ic_chevron_right, Color.parseColor("#B8C7DC"), 14)
         row.addView(valView)
         row.addView(chev)
-        row.setOnClickListener { onClick() }
+        row.setOnClickListener { v ->
+            animatePress(v)
+            onClick()
+        }
         contentList.addView(row)
+    }
+
+    private fun animatePress(v: View) {
+        v.animate().cancel()
+        v.animate().scaleX(0.985f).scaleY(0.985f).setDuration(65).withEndAction {
+            v.animate().scaleX(if (v.hasFocus()) 1.015f else 1f).scaleY(if (v.hasFocus()) 1.015f else 1f).setDuration(85).start()
+        }.start()
     }
 
     private fun createBaseRow(iconRes: Int, title: String, subtitle: String): LinearLayout {
@@ -446,15 +511,16 @@ class SettingsActivity : Activity() {
             background = GlassUi.glassPanel(this@SettingsActivity, 0.16f, 0.18f, 14f, "#FFFFFF")
             setPadding(u(14), u(11), u(14), u(11))
             isFocusable = true; isClickable = true
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(7) }
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(8) }
         }
+        if (firstContentRow == null) firstContentRow = row
         val iconWrap = FrameLayout(this).apply {
             background = GlassUi.solidRounded(
                 this@SettingsActivity,
                 Color.argb(42, Color.red(accent), Color.green(accent), Color.blue(accent)),
                 9f
             )
-            layoutParams = LinearLayout.LayoutParams(u(32), u(32))
+            layoutParams = LinearLayout.LayoutParams(u(34), u(34))
             addView(GlassUi.tintedIcon(this@SettingsActivity, iconRes, Color.WHITE, 16).apply {
                 (layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER
             })
@@ -464,12 +530,19 @@ class SettingsActivity : Activity() {
             setPadding(u(12), 0, u(10), 0)
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
-        textCol.addView(TextView(this).apply { text = title; textSize = sp(13.5f); typeface = uiFontBold; setTextColor(Color.WHITE) })
-        textCol.addView(TextView(this).apply { text = subtitle; textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#94A3B8")) })
+        textCol.addView(TextView(this).apply { text = title; textSize = sp(14f); typeface = uiFontBold; setTextColor(Color.WHITE) })
+        textCol.addView(TextView(this).apply { text = subtitle; textSize = sp(11.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC")) })
         row.addView(iconWrap)
         row.addView(textCol)
 
+        row.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                sidebarRowViews.getOrNull(selectedCategory)?.requestFocus()
+                true
+            } else false
+        }
         row.setOnFocusChangeListener { v, hasFocus ->
+            v.animate().cancel()
             v.animate().scaleX(if (hasFocus) 1.015f else 1f).scaleY(if (hasFocus) 1.015f else 1f).setDuration(120).start()
             v.background = if (hasFocus) {
                 GlassUi.glassPanel(this@SettingsActivity, 0.34f, 0.90f, 14f, accentHex(), "#FFFFFF", 1.8f)

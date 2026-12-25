@@ -79,11 +79,12 @@ object GlassUi {
         }
 
         val rim = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
+            GradientDrawable.Orientation.TL_BR,
             intArrayOf(
-                Color.argb((0.20f * 255).toInt(), 255, 255, 255),
-                Color.argb((0.03f * 255).toInt(), 255, 255, 255),
-                Color.TRANSPARENT
+                Color.argb((0.24f * 255).toInt(), 255, 255, 255),
+                Color.argb((0.06f * 255).toInt(), 255, 255, 255),
+                Color.TRANSPARENT,
+                Color.argb((0.05f * 255).toInt(), 255, 255, 255)
             )
         ).apply {
             cornerRadius = r
@@ -165,9 +166,10 @@ object GlassUi {
         val thumb = View(context).apply {
             background = solidRounded(context, Color.WHITE, 10f)
             elevation = u(context, 2).toFloat()
-            layoutParams = FrameLayout.LayoutParams(thumbSize, thumbSize, Gravity.CENTER_VERTICAL).apply {
-                marginStart = if (checked) (w - thumbSize - pad) else pad
+            layoutParams = FrameLayout.LayoutParams(thumbSize, thumbSize, Gravity.START or Gravity.CENTER_VERTICAL).apply {
+                marginStart = pad
             }
+            translationX = if (checked) (w - thumbSize - pad * 2).toFloat() else 0f
         }
         track.addView(thumb)
         return track
@@ -185,8 +187,9 @@ object GlassUi {
             1f
         )
         val thumb = track.getChildAt(0) ?: return
-        val targetX = if (checked) (w - thumbSize - pad).toFloat() else pad.toFloat()
-        thumb.animate().x(targetX).setDuration(150).start()
+        val targetTx = if (checked) (w - thumbSize - pad * 2).toFloat() else 0f
+        thumb.animate().cancel()
+        thumb.animate().translationX(targetTx).setDuration(150).start()
         track.tag = checked
     }
 
