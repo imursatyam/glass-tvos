@@ -103,6 +103,9 @@ jobs:
           echo "=== emulator -list-avds ==="
           "${ANDROID_SDK_ROOT}/emulator/emulator" -list-avds
 
+          # Ensure adb keys exist before emulator launches (prevents occasional unauthorized race)
+          "${ANDROID_SDK_ROOT}/platform-tools/adb" start-server || true
+
           "${ANDROID_SDK_ROOT}/emulator/emulator" \
             -avd "$AVD_NAME" \
             -no-window -no-audio -no-boot-anim \
@@ -152,7 +155,7 @@ jobs:
           sleep 5
           adb exec-out screencap -p > emu-out/01-home.png
 
-          # Test Dock D-pad navigation (focus now starts cleanly on Dock icon 0!)
+          # Test Dock D-pad navigation (focus starts cleanly on Dock icon 0)
           adb shell input keyevent KEYCODE_DPAD_RIGHT
           sleep 1
           adb exec-out screencap -p > emu-out/02-dock-focus.png
@@ -176,13 +179,13 @@ jobs:
           sleep 2
           adb exec-out screencap -p > emu-out/05-settings-appearance.png
 
-          # Navigate down Settings sidebar to Home & Dock (verify Dock Shape, Drawer Tiles & App Picker!)
-          adb shell input keyevent KEYCODE_DPAD_DOWN
+          # Tap Home & Dock sidebar row directly (verify live Dock preview, shape & Drawer card controls!)
+          adb shell input tap 320 335
           sleep 2
           adb exec-out screencap -p > emu-out/06-settings-home-dock.png
 
-          # Navigate down once more to Clock & Screensaver
-          adb shell input keyevent KEYCODE_DPAD_DOWN
+          # Tap Clock & Screensaver sidebar row directly
+          adb shell input tap 320 425
           sleep 2
           adb exec-out screencap -p > emu-out/07-settings-clock.png
 

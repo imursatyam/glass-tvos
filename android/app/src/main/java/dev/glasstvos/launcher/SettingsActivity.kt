@@ -926,6 +926,7 @@ class SettingsActivity : Activity() {
                     text = label; textSize = sp(10f)
                     typeface = if (isSelected) uiFontBold else uiFont
                     setTextColor(if (isSelected) Color.WHITE else Color.parseColor("#B8C7DC"))
+                    gravity = Gravity.CENTER
                     setPadding(0, u(4), 0, 0)
                     maxLines = 1
                 }

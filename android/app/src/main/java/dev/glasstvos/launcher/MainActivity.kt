@@ -113,6 +113,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerDimScrim: View
     private lateinit var nightOverlay: View
 
+    private lateinit var topBar: LinearLayout
     private lateinit var topBarClock: TextView
     private lateinit var wifiIcon: ImageView
     private lateinit var themeBadge: TextView
@@ -426,7 +427,7 @@ class MainActivity : AppCompatActivity() {
         disableClipping(homeLayer)
 
         // Minimal tvOS 26/27 Status Top Bar — aligned to tvOS HIG (80/60pt -> 40/30u) & Android TV 5% overscan safe area
-        val topBar = LinearLayout(this).apply {
+        topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(u(44), u(28), u(44), u(8))
@@ -1108,6 +1109,8 @@ class MainActivity : AppCompatActivity() {
         glanceStrip.animate().alpha(if (needBlur) 0f else 1f).setDuration(160).start()
         topShelfCard.animate().cancel()
         topShelfCard.animate().alpha(if (ccOpen || modalOpen) 0f else 1f).setDuration(160).start()
+        topBar.animate().cancel()
+        topBar.animate().alpha(if (ccOpen || modalOpen) 0f else 1f).setDuration(150).start()
 
         if (!settings.optBoolean("auto_day_night", false)) {
             nightOverlay.alpha = if (nightOn) (nightLevel * 0.44f).coerceIn(0f, 0.42f) else 0f
@@ -1731,12 +1734,12 @@ class MainActivity : AppCompatActivity() {
         val hdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(u(2), 0, u(2), u(8))
+            setPadding(u(2), 0, u(2), u(5))
         }
         val avatar = FrameLayout(this).apply {
-            background = GlassUi.solidRounded(this@MainActivity, Color.argb(64, Color.red(accent), Color.green(accent), Color.blue(accent)), 14f, accent, 1.2f)
-            layoutParams = LinearLayout.LayoutParams(u(28), u(28))
-            addView(GlassUi.tintedIcon(this@MainActivity, R.drawable.ic_user, Color.WHITE, 14).apply {
+            background = GlassUi.solidRounded(this@MainActivity, Color.argb(64, Color.red(accent), Color.green(accent), Color.blue(accent)), 13f, accent, 1.2f)
+            layoutParams = LinearLayout.LayoutParams(u(26), u(26))
+            addView(GlassUi.tintedIcon(this@MainActivity, R.drawable.ic_user, Color.WHITE, 13).apply {
                 (layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER
             })
         }
@@ -1746,20 +1749,20 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
         hdrText.addView(TextView(this).apply {
-            text = profileName; textSize = sp(13.5f); typeface = uiFontBold; setTextColor(Color.WHITE)
+            text = profileName; textSize = sp(13f); typeface = uiFontBold; setTextColor(Color.WHITE)
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END
         })
         hdrText.addView(TextView(this).apply {
-            text = clockStr; textSize = sp(10f); fontFeatureSettings = "tnum"; typeface = uiFont; setTextColor(Color.parseColor("#94A3B8"))
+            text = clockStr; textSize = sp(9.5f); fontFeatureSettings = "tnum"; typeface = uiFont; setTextColor(Color.parseColor("#94A3B8"))
         })
-        val switchProfBtn = createCircleIconBtn(R.drawable.ic_sync, "Switch Profile", sizeU = 26) {
+        val switchProfBtn = createCircleIconBtn(R.drawable.ic_sync, "Switch Profile", sizeU = 25) {
             toggleControlCenter(); showProfileOverlay()
         }
-        val closeBtn = createCircleIconBtn(R.drawable.ic_close, "Close", sizeU = 26) { toggleControlCenter() }
+        val closeBtn = createCircleIconBtn(R.drawable.ic_close, "Close", sizeU = 25) { toggleControlCenter() }
         hdr.addView(avatar)
         hdr.addView(hdrText)
-        hdr.addView(switchProfBtn, LinearLayout.LayoutParams(u(26), u(26)).apply { marginEnd = u(6) })
-        hdr.addView(closeBtn, LinearLayout.LayoutParams(u(26), u(26)))
+        hdr.addView(switchProfBtn, LinearLayout.LayoutParams(u(25), u(25)).apply { marginEnd = u(5) })
+        hdr.addView(closeBtn, LinearLayout.LayoutParams(u(25), u(25)))
         controlCenterPanel.addView(hdr)
 
         // 2. Single-row Inline Now Playing Bar (Art + Title left, Transport right)
@@ -1768,8 +1771,8 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = GlassUi.glassPanel(this@MainActivity, 0.24f, 0.22f, cardRadius, "#18243A")
-            setPadding(u(9), u(7), u(9), u(7))
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(8) }
+            setPadding(u(8), u(5), u(8), u(5))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(6) }
         }
         val mediaInfo = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1885,14 +1888,14 @@ class MainActivity : AppCompatActivity() {
         // 4. Side-by-Side Dual Sliders Row (Night Dimmer | Dock Size — BOTH always visible!)
         val sliderRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = u(8) }
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = u(6) }
         }
 
         var dimLevel = settings.optDouble("night_dim_level", 0.30).toFloat().coerceIn(0f, 0.75f)
         val sliderCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GlassUi.glassPanel(this@MainActivity, 0.16f, 0.22f, cardRadius, "#FFFFFF")
-            setPadding(u(10), u(8), u(10), u(9))
+            setPadding(u(10), u(6), u(10), u(7))
             isFocusable = true; isClickable = true
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = u(4) }
         }
@@ -1909,7 +1912,7 @@ class MainActivity : AppCompatActivity() {
         sliderHdr.addView(sunIcon); sliderHdr.addView(sliderLbl); sliderHdr.addView(sliderPct)
         val trackFrame = FrameLayout(this).apply {
             background = GlassUi.solidRounded(this@MainActivity, Color.argb(56, 255, 255, 255), 4f)
-            layoutParams = LinearLayout.LayoutParams(-1, u(6)).apply { topMargin = u(6) }
+            layoutParams = LinearLayout.LayoutParams(-1, u(5)).apply { topMargin = u(5) }
         }
         val fillBar = View(this).apply {
             background = GlassUi.solidRounded(this@MainActivity, accent, 4f)
@@ -1962,7 +1965,7 @@ class MainActivity : AppCompatActivity() {
         val dockSliderCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GlassUi.glassPanel(this@MainActivity, 0.16f, 0.22f, cardRadius, "#FFFFFF")
-            setPadding(u(10), u(8), u(10), u(9))
+            setPadding(u(10), u(6), u(10), u(7))
             isFocusable = true; isClickable = true
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = u(4) }
         }
@@ -1979,7 +1982,7 @@ class MainActivity : AppCompatActivity() {
         dockSliderHdr.addView(dockIcon); dockSliderHdr.addView(dockLbl); dockSliderHdr.addView(dockPct)
         val dockTrack = FrameLayout(this).apply {
             background = GlassUi.solidRounded(this@MainActivity, Color.argb(56, 255, 255, 255), 4f)
-            layoutParams = LinearLayout.LayoutParams(-1, u(6)).apply { topMargin = u(6) }
+            layoutParams = LinearLayout.LayoutParams(-1, u(5)).apply { topMargin = u(5) }
         }
         val dockFill = View(this).apply {
             background = GlassUi.solidRounded(this@MainActivity, accent, 4f)
@@ -2034,7 +2037,7 @@ class MainActivity : AppCompatActivity() {
 
         controlCenterPanel.addView(View(this).apply {
             setBackgroundColor(Color.argb(38, 255, 255, 255))
-            layoutParams = LinearLayout.LayoutParams(-1, u(1).coerceAtLeast(1)).apply { topMargin = u(9); bottomMargin = u(8) }
+            layoutParams = LinearLayout.LayoutParams(-1, u(1).coerceAtLeast(1)).apply { topMargin = u(6); bottomMargin = u(5) }
         })
 
         // 5. 6-Icon Circular Quick Shortcuts Row (Bluetooth, Sound, IPTV, Gaming, Sync, Settings)
@@ -2051,12 +2054,12 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             background = GlassUi.glassPanel(this@MainActivity, 0.26f, 0.36f, 12f, accentHexFromState())
-            setPadding(u(10), u(7), u(10), u(7))
+            setPadding(u(10), u(6), u(10), u(6))
             isFocusable = true; isClickable = true
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = u(9) }
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = u(6) }
             val ic = GlassUi.tintedIcon(this@MainActivity, R.drawable.ic_external, Color.WHITE, 13)
             val tx = TextView(this@MainActivity).apply {
-                text = "Open Android TV Settings"; textSize = sp(11.5f); typeface = uiFontBold; setTextColor(Color.WHITE)
+                text = "Open Android TV Settings"; textSize = sp(11f); typeface = uiFontBold; setTextColor(Color.WHITE)
                 setPadding(u(6), 0, 0, 0)
             }
             addView(ic); addView(tx)
@@ -2100,19 +2103,19 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             background = idleBg
-            setPadding(u(6), u(8), u(6), u(8))
+            setPadding(u(5), u(5), u(5), u(5))
             isFocusable = true; isClickable = true
         }
         val gauge = MemoryGaugeView(this, usedPct, accent, darkTrack = false).apply {
-            layoutParams = LinearLayout.LayoutParams(u(28), u(28))
+            layoutParams = LinearLayout.LayoutParams(u(24), u(24))
         }
         val tView = TextView(this).apply {
-            text = "Memory"; textSize = sp(10.5f); typeface = uiFontBold; setTextColor(Color.WHITE)
+            text = "Memory"; textSize = sp(10f); typeface = uiFontBold; setTextColor(Color.WHITE)
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
-            setPadding(0, u(4), 0, 0)
+            setPadding(0, u(3), 0, 0)
         }
         val sView = TextView(this).apply {
-            text = "Clean RAM"; textSize = sp(9.5f); typeface = uiFont; setTextColor(lightSub)
+            text = "Clean RAM"; textSize = sp(9f); typeface = uiFont; setTextColor(lightSub)
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
         }
         tile.addView(gauge); tile.addView(tView); tile.addView(sView)
@@ -2138,7 +2141,7 @@ class MainActivity : AppCompatActivity() {
             width = 0
             columnSpec = GridLayout.spec(idx % 3, 1f)
             rowSpec = GridLayout.spec(idx / 3)
-            setMargins(u(3), u(3), u(3), u(3))
+            setMargins(u(3), u(2), u(3), u(2))
         }
         grid.addView(tile, lp)
         ccTileViews[idx] = tile
@@ -2150,8 +2153,8 @@ class MainActivity : AppCompatActivity() {
         val r = scaledRadius(15f)
         val idleBg = GlassUi.glassPanel(this@MainActivity, if (active) 0.22f else 0.14f, if (active) 0.34f else 0.18f, r, if (active) accentHexFromState() else "#FFFFFF")
         val focusBg = GlassUi.solidRounded(this@MainActivity, Color.WHITE, r)
-        val iconIdleBg = GlassUi.solidRounded(this@MainActivity, if (active) accent else Color.argb(46, 255, 255, 255), 14f)
-        val iconFocusBg = GlassUi.solidRounded(this@MainActivity, accent, 14f)
+        val iconIdleBg = GlassUi.solidRounded(this@MainActivity, if (active) accent else Color.argb(46, 255, 255, 255), 12f)
+        val iconFocusBg = GlassUi.solidRounded(this@MainActivity, accent, 12f)
         val darkText = Color.parseColor("#0B1120")
         val darkSub = Color.parseColor("#334155")
         val lightSub = Color.parseColor("#94A3B8")
@@ -2160,25 +2163,25 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             background = idleBg
-            setPadding(u(6), u(8), u(6), u(8))
+            setPadding(u(5), u(5), u(5), u(5))
             isFocusable = true; isClickable = true
         }
         val iconCircle = FrameLayout(this).apply {
             background = iconIdleBg
-            layoutParams = LinearLayout.LayoutParams(u(28), u(28))
+            layoutParams = LinearLayout.LayoutParams(u(24), u(24))
         }
-        val iv = GlassUi.tintedIcon(this, iconRes, if (active) darkIcon else Color.WHITE, 14).apply {
+        val iv = GlassUi.tintedIcon(this, iconRes, if (active) darkIcon else Color.WHITE, 13).apply {
             (layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER
         }
         iconCircle.addView(iv)
 
         val tView = TextView(this).apply {
-            text = title; textSize = sp(10.5f); typeface = uiFontBold; setTextColor(Color.WHITE)
+            text = title; textSize = sp(10f); typeface = uiFontBold; setTextColor(Color.WHITE)
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
-            setPadding(0, u(4), 0, 0)
+            setPadding(0, u(3), 0, 0)
         }
         val sView = TextView(this).apply {
-            text = sub; textSize = sp(9.5f); typeface = uiFont; setTextColor(lightSub)
+            text = sub; textSize = sp(9f); typeface = uiFont; setTextColor(lightSub)
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
         }
         tile.addView(iconCircle); tile.addView(tView); tile.addView(sView)
@@ -2206,7 +2209,7 @@ class MainActivity : AppCompatActivity() {
             width = 0
             columnSpec = GridLayout.spec(idx % 3, 1f)
             rowSpec = GridLayout.spec(idx / 3)
-            setMargins(u(3), u(3), u(3), u(3))
+            setMargins(u(3), u(2), u(3), u(2))
         }
         grid.addView(tile, lp)
         ccTileViews[idx] = tile
@@ -2219,12 +2222,12 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
-        val circle = createCircleIconBtn(iconRes, label, sizeU = 32, onClick = onClick).apply {
-            layoutParams = LinearLayout.LayoutParams(u(32), u(32))
+        val circle = createCircleIconBtn(iconRes, label, sizeU = 28, onClick = onClick).apply {
+            layoutParams = LinearLayout.LayoutParams(u(28), u(28))
         }
         val tx = TextView(this).apply {
-            text = label; textSize = sp(9.5f); typeface = uiFont; setTextColor(Color.parseColor("#CBD5E1"))
-            setPadding(0, u(3), 0, 0); maxLines = 1
+            text = label; textSize = sp(9f); typeface = uiFont; setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(0, u(2), 0, 0); maxLines = 1
         }
         wrap.addView(circle); wrap.addView(tx)
         return wrap
