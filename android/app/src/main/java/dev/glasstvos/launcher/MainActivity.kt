@@ -55,11 +55,11 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Glass TvOs v1.3.0 — Polished tvOS-inspired Android TV launcher backed by Rust core.
- * Aligned to Apple tvOS HIG & Android TV guidelines: 44x28u overscan safe areas, 11.5–12sp+
- * 10-foot font legibility, tabular numerals (tnum), exact 16:9 banner grid with unclipped
- * outer gutters, App Drawer focus memory & trigger-return, throttled Watch Next with
- * Now Playing Top Shelf fallback, scrollable modals, and Liquid Glass TL_BR specular sheen.
+ * Glass TvOs v1.4.0 — Polished tvOS 26–inspired Android TV launcher backed by Rust core.
+ * Built with open-ui & ui-ux-pro-max patterns: exact tvOS Control Center replica with
+ * live circular MemoryGaugeView, interactive Night Dim slider & media transport controls
+ * (Prev / Play-Pause / Next), dynamic focus ambient color glow, staggered entrances,
+ * first-class Reduced Motion toggle, and dedicated two-pane tvOS SettingsActivity.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -71,6 +71,7 @@ class MainActivity : AppCompatActivity() {
     private val launchIntents = mutableMapOf<String, Intent>()
     @Volatile private var cachedWatchNext: List<WatchNextItem> = emptyList()
     private var lastWatchNextQueryMs: Long = 0L
+    private var lastAmbientColor: Int = Color.parseColor("#38BDF8")
 
     private lateinit var rootLayout: FrameLayout
     private lateinit var homeLayer: FrameLayout
@@ -121,6 +122,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var controlCenterPanel: LinearLayout
     private var firstCcFocusView: View? = null
     private var lastFocusedCcIdx: Int = 0
+    private var ccWasRenderedOpen: Boolean = false
     private val ccTileViews = mutableMapOf<Int, View>()
 
     private lateinit var profileOverlay: FrameLayout
@@ -943,10 +945,12 @@ class MainActivity : AppCompatActivity() {
         controlCenterBackdrop.animate().cancel()
         if (ccOpen) {
             controlCenterBackdrop.visibility = View.VISIBLE
-            controlCenterBackdrop.animate().alpha(1f).setDuration(180).start()
-            renderControlCenter(preserveFocus = true)
+            controlCenterBackdrop.animate().alpha(1f).setDuration(if (reducedMotion()) 90 else 180).start()
+            renderControlCenter(preserveFocus = ccWasRenderedOpen)
+            ccWasRenderedOpen = true
         } else {
-            controlCenterBackdrop.animate().alpha(0f).setDuration(150).withEndAction { controlCenterBackdrop.visibility = View.GONE }.start()
+            ccWasRenderedOpen = false
+            controlCenterBackdrop.animate().alpha(0f).setDuration(if (reducedMotion()) 80 else 150).withEndAction { controlCenterBackdrop.visibility = View.GONE }.start()
         }
 
         updateClockAndHud()
@@ -990,6 +994,42 @@ class MainActivity : AppCompatActivity() {
                 topShelfTitle.text = "Continue Watching"
                 topShelfSub.text = "Press OK to open Watch Next"
             }
+        }
+    }
+
+    private fun reducedMotion(): Boolean =
+        (currentState.optJSONObject("settings") ?: JSONObject()).optBoolean("reduced_motion", false)
+
+    private fun dynamicFocusGlowEnabled(): Boolean =
+        (currentState.optJSONObject("settings") ?: JSONObject()).optBoolean("dynamic_focus_glow", true)
+
+    private fun updateAmbientGlowColor(targetColor: Int) {
+        if (!dynamicFocusGlowEnabled()) return
+        val settings = currentState.optJSONObject("settings") ?: JSONObject()
+        if (!settings.optBoolean("ambient_glow_enabled", true)) return
+        if (targetColor == lastAmbientColor) return
+        lastAmbientColor = targetColor
+        ambientGlow.animate().cancel()
+        val drawGlow = {
+            ambientGlow.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                gradientType = GradientDrawable.RADIAL_GRADIENT
+                gradientRadius = u(390).toFloat()
+                colors = intArrayOf(
+                    Color.argb(72, Color.red(targetColor), Color.green(targetColor), Color.blue(targetColor)),
+                    Color.argb(24, Color.red(targetColor), Color.green(targetColor), Color.blue(targetColor)),
+                    Color.TRANSPARENT
+                )
+            }
+        }
+        if (reducedMotion()) {
+            drawGlow()
+            ambientGlow.alpha = 1f
+        } else {
+            ambientGlow.animate().alpha(0.55f).setDuration(90).withEndAction {
+                drawGlow()
+                ambientGlow.animate().alpha(1f).setDuration(240).start()
+            }.start()
         }
     }
 
@@ -1101,22 +1141,32 @@ class MainActivity : AppCompatActivity() {
                 if (hasFocus) {
                     v.bringToFront()
                     showDockTooltip(label)
+                    updateAmbientGlowColor(dom)
                 } else {
                     scheduleHideDockTooltip()
                 }
+                val rm = reducedMotion()
                 v.animate().cancel()
                 sheen.animate().cancel()
                 halo.animate().cancel()
-                v.animate()
-                    .scaleX(if (hasFocus) 1.24f else 1f)
-                    .scaleY(if (hasFocus) 1.24f else 1f)
-                    .translationY(if (hasFocus) -u(10).toFloat() else 0f)
-                    .rotationY(if (hasFocus && tiltOn) 5f else 0f)
-                    .rotationX(if (hasFocus && tiltOn) -4f else 0f)
-                    .setInterpolator(OvershootInterpolator(1.28f))
-                    .setDuration(170).start()
-                sheen.animate().alpha(if (hasFocus && tiltOn) 0.72f else 0f).setDuration(150).start()
-                halo.animate().alpha(if (hasFocus) 1f else 0f).setDuration(130).start()
+                if (rm) {
+                    v.scaleX = if (hasFocus) 1.12f else 1f
+                    v.scaleY = if (hasFocus) 1.12f else 1f
+                    v.translationY = 0f; v.rotationX = 0f; v.rotationY = 0f
+                    sheen.alpha = 0f
+                    halo.animate().alpha(if (hasFocus) 1f else 0f).setDuration(80).start()
+                } else {
+                    v.animate()
+                        .scaleX(if (hasFocus) 1.24f else 1f)
+                        .scaleY(if (hasFocus) 1.24f else 1f)
+                        .translationY(if (hasFocus) -u(10).toFloat() else 0f)
+                        .rotationY(if (hasFocus && tiltOn) 5f else 0f)
+                        .rotationX(if (hasFocus && tiltOn) -4f else 0f)
+                        .setInterpolator(OvershootInterpolator(1.28f))
+                        .setDuration(170).start()
+                    sheen.animate().alpha(if (hasFocus && tiltOn) 0.72f else 0f).setDuration(150).start()
+                    halo.animate().alpha(if (hasFocus) 1f else 0f).setDuration(130).start()
+                }
                 v.elevation = if (hasFocus) u(16).toFloat() else 0f
             }
             wrap.setOnClickListener { v ->
@@ -1287,19 +1337,29 @@ class MainActivity : AppCompatActivity() {
                     lastDrawerFocusIdx = i
                     wrap.bringToFront()
                     v.bringToFront()
+                    updateAmbientGlowColor(dom)
                 }
+                val rm = reducedMotion()
                 v.animate().cancel()
                 sheen.animate().cancel()
                 halo.animate().cancel()
-                v.animate()
-                    .scaleX(if (hasFocus) focusScale else 1f)
-                    .scaleY(if (hasFocus) focusScale else 1f)
-                    .rotationY(if (hasFocus && tiltOn) 4.5f else 0f)
-                    .rotationX(if (hasFocus && tiltOn) -3f else 0f)
-                    .setInterpolator(OvershootInterpolator(1.15f))
-                    .setDuration(165).start()
-                sheen.animate().alpha(if (hasFocus && tiltOn) 0.78f else 0f).setDuration(160).start()
-                halo.animate().alpha(if (hasFocus) 1f else 0f).setDuration(125).start()
+                if (rm) {
+                    v.scaleX = if (hasFocus) 1.05f else 1f
+                    v.scaleY = if (hasFocus) 1.05f else 1f
+                    v.rotationX = 0f; v.rotationY = 0f
+                    sheen.alpha = 0f
+                    halo.animate().alpha(if (hasFocus) 1f else 0f).setDuration(80).start()
+                } else {
+                    v.animate()
+                        .scaleX(if (hasFocus) focusScale else 1f)
+                        .scaleY(if (hasFocus) focusScale else 1f)
+                        .rotationY(if (hasFocus && tiltOn) 4.5f else 0f)
+                        .rotationX(if (hasFocus && tiltOn) -3f else 0f)
+                        .setInterpolator(OvershootInterpolator(1.15f))
+                        .setDuration(165).start()
+                    sheen.animate().alpha(if (hasFocus && tiltOn) 0.78f else 0f).setDuration(160).start()
+                    halo.animate().alpha(if (hasFocus) 1f else 0f).setDuration(125).start()
+                }
                 v.elevation = if (hasFocus) u(20).toFloat() else 0f
                 title.alpha = if (hasFocus) 1f else 0.78f
                 title.setTextColor(if (hasFocus) Color.WHITE else Color.parseColor("#DCE6F5"))
@@ -1308,15 +1368,28 @@ class MainActivity : AppCompatActivity() {
                 lastDrawerFocusIdx = i
                 playUiSound()
                 v.animate().cancel()
-                v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(75).withEndAction {
-                    v.animate().scaleX(focusScale).scaleY(focusScale).setDuration(90).start()
+                if (reducedMotion()) {
                     launchAppWithChecks(pkg, label)
-                }.start()
+                } else {
+                    v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(75).withEndAction {
+                        v.animate().scaleX(focusScale).scaleY(focusScale).setDuration(90).start()
+                        launchAppWithChecks(pkg, label)
+                    }.start()
+                }
             }
             card.setOnLongClickListener { showAppManagerModal(pkg, label); true }
 
             wrap.addView(card, LinearLayout.LayoutParams(-1, if (senior) u(124) else u(109)))
             wrap.addView(title, LinearLayout.LayoutParams(-1, -2))
+
+            // Subtle open-ui staggered entrance for first 16 visible cards when drawer opens
+            if (currentState.optBoolean("app_drawer_open", false) && !reducedMotion() && i < 16) {
+                wrap.alpha = 0f
+                wrap.translationY = u(10).toFloat()
+                wrap.animate().alpha(1f).translationY(0f)
+                    .setStartDelay((i * 18L).coerceAtMost(240L))
+                    .setDuration(200).start()
+            }
 
             val lp = GridLayout.LayoutParams().apply {
                 width = 0
@@ -1329,13 +1402,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Compact, scrollable tvOS-style 2-column Control Center guaranteed to fit 960x540 TV height. */
+    /** Exact replica tvOS 26 Liquid Glass Control Center — scrollable, safe-area inset, live media & RAM ring. */
     private fun renderControlCenter(preserveFocus: Boolean = false) {
         controlCenterPanel.removeAllViews()
         firstCcFocusView = null
         ccTileViews.clear()
         val settings = currentState.optJSONObject("settings") ?: JSONObject()
+        val accent = accentColor()
         val theme = currentState.optJSONObject("theme_style")?.optString("name", "Glass") ?: "Glass"
+        val profileName = currentState.optString("active_profile_name", "Family")
+        val use24 = settings.optBoolean("use_24h_clock", false)
+        val clockStr = SimpleDateFormat(if (use24) "HH:mm" else "h:mm a", Locale.getDefault()).format(Date())
         val clockStyle = settings.optString("clock_style", "mond").replace("_", " ").uppercase(Locale.getDefault())
         val sleepRem = currentState.optLong("sleep_timer_seconds_remaining", 0L)
         val sleepLabel = if (sleepRem > 0) "${(sleepRem + 59) / 60} min" else "Off"
@@ -1344,53 +1421,115 @@ class MainActivity : AppCompatActivity() {
         am.getMemoryInfo(mi)
         val usedPct = if (mi.totalMem > 0) (((mi.totalMem - mi.availMem) * 100) / mi.totalMem).toInt() else 0
 
+        // 1. tvOS Profile & Live Clock Header
         val hdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(u(2), 0, u(2), u(10))
         }
-        hdr.addView(TextView(this).apply {
-            text = "Control Center"; textSize = sp(16f); typeface = uiFontBold; setTextColor(Color.WHITE)
+        val avatar = FrameLayout(this).apply {
+            background = GlassUi.solidRounded(this@MainActivity, Color.argb(64, Color.red(accent), Color.green(accent), Color.blue(accent)), 15f, accent, 1.2f)
+            layoutParams = LinearLayout.LayoutParams(u(30), u(30))
+            addView(GlassUi.tintedIcon(this@MainActivity, R.drawable.ic_user, Color.WHITE, 16).apply {
+                (layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER
+            })
+        }
+        val hdrText = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(u(9), 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        hdrText.addView(TextView(this).apply {
+            text = profileName; textSize = sp(14f); typeface = uiFontBold; setTextColor(Color.WHITE)
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
         })
-        hdr.addView(createCircleIconBtn(R.drawable.ic_close, "Close", sizeU = 28) { toggleControlCenter() }, LinearLayout.LayoutParams(u(28), u(28)))
+        hdrText.addView(TextView(this).apply {
+            text = clockStr; textSize = sp(10.5f); fontFeatureSettings = "tnum"; typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
+        })
+        val switchProfBtn = createCircleIconBtn(R.drawable.ic_sync, "Switch Profile", sizeU = 28) {
+            toggleControlCenter(); showProfileOverlay()
+        }
+        val closeBtn = createCircleIconBtn(R.drawable.ic_close, "Close", sizeU = 28) { toggleControlCenter() }
+        hdr.addView(avatar)
+        hdr.addView(hdrText)
+        hdr.addView(switchProfBtn, LinearLayout.LayoutParams(u(28), u(28)).apply { marginEnd = u(6) })
+        hdr.addView(closeBtn, LinearLayout.LayoutParams(u(28), u(28)))
         controlCenterPanel.addView(hdr)
 
-        if (NowPlayingState.title.isNotBlank()) {
-            val np = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = GlassUi.glassPanel(this@MainActivity, 0.30f, 0.22f, 14f, "#1E293B")
-                setPadding(u(11), u(8), u(11), u(8))
-                isFocusable = true; isClickable = true
-                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(8) }
-                setOnClickListener {
-                    playUiSound()
-                    openNowPlayingApp()
-                }
-                setOnFocusChangeListener { v, hasFocus ->
-                    v.background = if (hasFocus) GlassUi.glassPanel(this@MainActivity, 0.48f, 0.85f, 14f, "#1E293B", "#FFFFFF", 1.8f)
-                    else GlassUi.glassPanel(this@MainActivity, 0.30f, 0.22f, 14f, "#1E293B")
-                }
-            }
-            np.addView(GlassUi.tintedIcon(this, R.drawable.ic_play, accentColor(), 16))
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(u(10), 0, 0, 0)
-                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-            }
-            col.addView(TextView(this).apply {
-                text = NowPlayingState.title; textSize = sp(12f); typeface = uiFontBold; setTextColor(Color.WHITE)
-                maxLines = 1; ellipsize = TextUtils.TruncateAt.END
-            })
-            col.addView(TextView(this).apply {
-                text = NowPlayingState.artist.ifBlank { "Tap to open player" }; textSize = sp(11f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
-                maxLines = 1; ellipsize = TextUtils.TruncateAt.END
-            })
-            np.addView(col)
-            controlCenterPanel.addView(np)
+        // 2. Live tvOS Now Playing Module (with Prev / Play-Pause / Next transport buttons!)
+        val hasMedia = NowPlayingState.title.isNotBlank()
+        val mediaCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GlassUi.glassPanel(this@MainActivity, 0.30f, 0.24f, 16f, "#182235")
+            setPadding(u(11), u(9), u(11), u(9))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(9) }
         }
+        val mediaTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isFocusable = true; isClickable = true
+            background = GlassUi.solidRounded(this@MainActivity, Color.TRANSPARENT, 10f)
+            setPadding(u(4), u(3), u(4), u(3))
+            setOnClickListener {
+                playUiSound()
+                if (hasMedia) openNowPlayingApp()
+                else GlassUi.openSystemAction(this@MainActivity, Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            }
+            setOnFocusChangeListener { v, hasFocus ->
+                v.background = if (hasFocus) GlassUi.solidRounded(this@MainActivity, Color.argb(46, 255, 255, 255), 10f, Color.WHITE, 1.4f)
+                else GlassUi.solidRounded(this@MainActivity, Color.TRANSPARENT, 10f)
+            }
+        }
+        val artBox = FrameLayout(this).apply {
+            background = GlassUi.solidRounded(
+                this@MainActivity,
+                if (hasMedia) Color.argb(72, Color.red(accent), Color.green(accent), Color.blue(accent)) else Color.argb(38, 255, 255, 255),
+                10f
+            )
+            layoutParams = LinearLayout.LayoutParams(u(34), u(34))
+            addView(GlassUi.tintedIcon(this@MainActivity, R.drawable.ic_play, Color.WHITE, 15).apply {
+                (layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER
+            })
+        }
+        val mediaMeta = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(u(9), 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        mediaMeta.addView(TextView(this).apply {
+            text = if (hasMedia) NowPlayingState.title else "Not Playing"
+            textSize = sp(12f); typeface = uiFontBold; setTextColor(Color.WHITE)
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        })
+        mediaMeta.addView(TextView(this).apply {
+            text = if (hasMedia) NowPlayingState.artist.ifBlank { "Open media app" } else "Tap to enable media access"
+            textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        })
+        mediaTop.addView(artBox)
+        mediaTop.addView(mediaMeta)
+        mediaCard.addView(mediaTop)
 
+        val transportRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, u(7), 0, 0)
+        }
+        val playPauseRes = if (NowPlayingState.isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+        transportRow.addView(createCircleIconBtn(R.drawable.ic_prev, "Previous", sizeU = 30) {
+            NowPlayingState.dispatchControl(this, NowPlayingState.prevIntent, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+        }, LinearLayout.LayoutParams(u(30), u(30)).apply { marginEnd = u(12) })
+        transportRow.addView(createCircleIconBtn(playPauseRes, "Play or Pause", sizeU = 32) {
+            NowPlayingState.dispatchControl(this, NowPlayingState.playPauseIntent, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            renderControlCenter(preserveFocus = true)
+        }, LinearLayout.LayoutParams(u(32), u(32)).apply { marginEnd = u(12) })
+        transportRow.addView(createCircleIconBtn(R.drawable.ic_next, "Next", sizeU = 30) {
+            NowPlayingState.dispatchControl(this, NowPlayingState.nextIntent, KeyEvent.KEYCODE_MEDIA_NEXT)
+        }, LinearLayout.LayoutParams(u(30), u(30)))
+        mediaCard.addView(transportRow)
+        controlCenterPanel.addView(mediaCard)
+
+        // 3. 2-Column tvOS Quick Control Tile Grid (with live circular MemoryGaugeView!)
         val tileGrid = GridLayout(this).apply { columnCount = 2; useDefaultMargins = false }
         val firstTile = addCcTile(tileGrid, 0, R.drawable.ic_wifi, "Wi-Fi", if (isNetworkConnected()) "Connected" else "Offline", isNetworkConnected()) {
             GlassUi.openSystemAction(this, Settings.ACTION_WIFI_SETTINGS)
@@ -1408,7 +1547,7 @@ class MainActivity : AppCompatActivity() {
         addCcTile(tileGrid, 4, R.drawable.ic_timer, "Sleep Timer", sleepLabel, sleepRem > 0) {
             NativeBridge.nativeCycleSleepTimer(nativeHandle); refreshStateFromRust()
         }
-        addCcTile(tileGrid, 5, R.drawable.ic_memory, "Memory", "$usedPct% • Clean", false) {
+        addCcMemoryTile(tileGrid, 5, usedPct) {
             val before = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.availMem
             try {
                 val installed = packageManager.getInstalledApplications(0)
@@ -1438,11 +1577,83 @@ class MainActivity : AppCompatActivity() {
         }
         controlCenterPanel.addView(tileGrid)
 
+        // 4. Interactive Horizontal Night Dim Slider Pill (D-pad Left/Right adjusts dimmer live!)
+        var dimLevel = settings.optDouble("night_dim_level", 0.30).toFloat().coerceIn(0f, 0.75f)
+        val sliderCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GlassUi.glassPanel(this@MainActivity, 0.24f, 0.22f, 14f, "#FFFFFF")
+            setPadding(u(12), u(8), u(12), u(9))
+            isFocusable = true; isClickable = true
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = u(8) }
+        }
+        val sliderHdr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val sunIcon = GlassUi.tintedIcon(this, R.drawable.ic_sun, Color.WHITE, 14)
+        val sliderLbl = TextView(this).apply {
+            text = "Night Dimmer"; textSize = sp(11f); typeface = uiFontBold; setTextColor(Color.WHITE)
+            setPadding(u(7), 0, 0, 0); layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        val sliderPct = TextView(this).apply {
+            text = "${(dimLevel * 100).toInt()}%"; textSize = sp(11f); fontFeatureSettings = "tnum"
+            typeface = uiFontBold; setTextColor(accent)
+        }
+        sliderHdr.addView(sunIcon); sliderHdr.addView(sliderLbl); sliderHdr.addView(sliderPct)
+        val trackFrame = FrameLayout(this).apply {
+            background = GlassUi.solidRounded(this@MainActivity, Color.argb(56, 255, 255, 255), 5f)
+            layoutParams = LinearLayout.LayoutParams(-1, u(8)).apply { topMargin = u(6) }
+        }
+        val fillBar = View(this).apply {
+            background = GlassUi.solidRounded(this@MainActivity, accent, 5f)
+        }
+        trackFrame.addView(fillBar, FrameLayout.LayoutParams(0, -1))
+        sliderCard.addView(sliderHdr)
+        sliderCard.addView(trackFrame)
+
+        fun updateSliderVisual() {
+            val pct = (dimLevel / 0.75f).coerceIn(0f, 1f)
+            sliderPct.text = "${(dimLevel * 100).toInt()}%"
+            trackFrame.post {
+                val lp = fillBar.layoutParams
+                lp.width = (trackFrame.width * pct).toInt()
+                fillBar.layoutParams = lp
+            }
+            nightOverlay.alpha = (dimLevel * 0.44f).coerceIn(0f, 0.42f)
+        }
+        updateSliderVisual()
+
+        fun stepDim(delta: Float) {
+            dimLevel = (dimLevel + delta).coerceIn(0f, 0.75f)
+            if (nativeHandle != 0L) {
+                NativeBridge.nativeSetNightDim(nativeHandle, dimLevel)
+                saveConfigToDisk()
+            }
+            updateSliderVisual()
+        }
+        sliderCard.setOnClickListener { stepDim(if (dimLevel >= 0.70f) -0.75f else 0.15f) }
+        sliderCard.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> { stepDim(0.05f); true }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> { stepDim(-0.05f); true }
+                    else -> false
+                }
+            } else false
+        }
+        sliderCard.setOnFocusChangeListener { v, hasFocus ->
+            v.background = if (hasFocus) GlassUi.solidRounded(this@MainActivity, Color.WHITE, 14f)
+            else GlassUi.glassPanel(this@MainActivity, 0.24f, 0.22f, 14f, "#FFFFFF")
+            val fg = if (hasFocus) Color.parseColor("#0B1120") else Color.WHITE
+            sliderLbl.setTextColor(fg)
+            sliderPct.setTextColor(if (hasFocus) Color.parseColor("#0B1120") else accent)
+            sunIcon.drawable?.mutate()?.setTint(fg)
+        }
+        controlCenterPanel.addView(sliderCard)
+
         controlCenterPanel.addView(View(this).apply {
             setBackgroundColor(Color.argb(42, 255, 255, 255))
-            layoutParams = LinearLayout.LayoutParams(-1, u(1).coerceAtLeast(1)).apply { topMargin = u(10); bottomMargin = u(10) }
+            layoutParams = LinearLayout.LayoutParams(-1, u(1).coerceAtLeast(1)).apply { topMargin = u(10); bottomMargin = u(9) }
         })
 
+        // 5. Circular Quick Shortcuts Bar
         val shortcuts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         shortcuts.addView(createCcShortcut(R.drawable.ic_bluetooth, "Bluetooth") { GlassUi.openSystemAction(this, Settings.ACTION_BLUETOOTH_SETTINGS) })
         shortcuts.addView(createCcShortcut(R.drawable.ic_volume, "Sound") { GlassUi.openSystemAction(this, Settings.ACTION_SOUND_SETTINGS) })
@@ -1454,7 +1665,7 @@ class MainActivity : AppCompatActivity() {
         val osBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = GlassUi.glassPanel(this@MainActivity, 0.28f, 0.38f, 12f, "#38BDF8")
+            background = GlassUi.glassPanel(this@MainActivity, 0.28f, 0.38f, 12f, accentHexFromState())
             setPadding(u(10), u(8), u(10), u(8))
             isFocusable = true; isClickable = true
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = u(10) }
@@ -1467,16 +1678,92 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { playUiSound(); GlassUi.openSystemAction(this@MainActivity, Settings.ACTION_SETTINGS) }
             setOnFocusChangeListener { v, hasFocus ->
                 v.background = if (hasFocus) GlassUi.solidRounded(this@MainActivity, Color.WHITE, 12f)
-                else GlassUi.glassPanel(this@MainActivity, 0.28f, 0.38f, 12f, "#38BDF8")
+                else GlassUi.glassPanel(this@MainActivity, 0.28f, 0.38f, 12f, accentHexFromState())
                 tx.setTextColor(if (hasFocus) Color.parseColor("#0B1120") else Color.WHITE)
                 ic.drawable?.mutate()?.setTint(if (hasFocus) Color.parseColor("#0B1120") else Color.WHITE)
             }
         }
         controlCenterPanel.addView(osBtn)
+
+        // Subtle open-ui stagger entrance only when first opened (never during in-place toggle refresh!)
+        if (!preserveFocus && !reducedMotion()) {
+            for (i in 0 until controlCenterPanel.childCount) {
+                val child = controlCenterPanel.getChildAt(i)
+                child.alpha = 0f
+                child.translationY = u(8).toFloat()
+                child.animate().alpha(1f).translationY(0f).setStartDelay((i * 22L).coerceAtMost(140L)).setDuration(180).start()
+            }
+        }
         if (preserveFocus) {
             val target = ccTileViews[lastFocusedCcIdx] ?: firstCcFocusView
             controlCenterPanel.post { target?.requestFocus() }
         }
+    }
+
+    private fun accentHexFromState(): String =
+        currentState.optJSONObject("theme_style")?.optString("accent_hex", "#38BDF8") ?: "#38BDF8"
+
+    /** Dedicated tvOS Memory tile featuring the live circular MemoryGaugeView ring. */
+    private fun addCcMemoryTile(grid: GridLayout, idx: Int, usedPct: Int, onClick: () -> Unit): View {
+        val accent = accentColor()
+        val tile = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GlassUi.glassPanel(this@MainActivity, 0.24f, 0.20f, 14f, "#FFFFFF")
+            setPadding(u(10), u(8), u(10), u(8))
+            isFocusable = true; isClickable = true
+        }
+        val gauge = MemoryGaugeView(this, usedPct, accent, darkTrack = false).apply {
+            layoutParams = LinearLayout.LayoutParams(u(28), u(28))
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(u(8), 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        val tView = TextView(this).apply {
+            text = "Memory"; textSize = sp(11.5f); typeface = uiFontBold; setTextColor(Color.WHITE)
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        }
+        val sView = TextView(this).apply {
+            text = "Tap to clean"; textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+        }
+        col.addView(tView); col.addView(sView)
+        tile.addView(gauge); tile.addView(col)
+
+        tile.setOnClickListener {
+            lastFocusedCcIdx = idx
+            playUiSound()
+            onClick()
+        }
+        tile.setOnFocusChangeListener { v, hasFocus ->
+            if (hasFocus) lastFocusedCcIdx = idx
+            if (!reducedMotion()) {
+                v.animate().cancel()
+                v.animate().scaleX(if (hasFocus) 1.04f else 1f).scaleY(if (hasFocus) 1.04f else 1f).setDuration(120).start()
+            }
+            if (hasFocus) {
+                v.background = GlassUi.solidRounded(this@MainActivity, Color.WHITE, 14f)
+                tView.setTextColor(Color.parseColor("#0B1120"))
+                sView.setTextColor(Color.parseColor("#334155"))
+                gauge.update(usedPct, accent, onWhiteBackground = true)
+            } else {
+                v.background = GlassUi.glassPanel(this@MainActivity, 0.24f, 0.20f, 14f, "#FFFFFF")
+                tView.setTextColor(Color.WHITE)
+                sView.setTextColor(Color.parseColor("#B8C7DC"))
+                gauge.update(usedPct, accent, onWhiteBackground = false)
+            }
+        }
+        val lp = GridLayout.LayoutParams().apply {
+            width = 0
+            columnSpec = GridLayout.spec(idx % 2, 1f)
+            rowSpec = GridLayout.spec(idx / 2)
+            setMargins(u(3), u(3), u(3), u(3))
+        }
+        grid.addView(tile, lp)
+        ccTileViews[idx] = tile
+        return tile
     }
 
     private fun addCcTile(grid: GridLayout, idx: Int, iconRes: Int, title: String, sub: String, active: Boolean, onClick: () -> Unit): View {
@@ -1520,8 +1807,10 @@ class MainActivity : AppCompatActivity() {
         }
         tile.setOnFocusChangeListener { v, hasFocus ->
             if (hasFocus) lastFocusedCcIdx = idx
-            v.animate().cancel()
-            v.animate().scaleX(if (hasFocus) 1.04f else 1f).scaleY(if (hasFocus) 1.04f else 1f).setDuration(120).start()
+            if (!reducedMotion()) {
+                v.animate().cancel()
+                v.animate().scaleX(if (hasFocus) 1.04f else 1f).scaleY(if (hasFocus) 1.04f else 1f).setDuration(120).start()
+            }
             if (hasFocus) {
                 v.background = GlassUi.solidRounded(this@MainActivity, Color.WHITE, 14f)
                 tView.setTextColor(Color.parseColor("#0B1120"))

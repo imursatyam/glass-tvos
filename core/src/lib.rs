@@ -285,6 +285,8 @@ pub struct LauncherSettings {
     pub kids_curfew_enabled: bool,
     pub kids_curfew_hour: u8,
     pub gaming_hub_enabled: bool,
+    pub reduced_motion: bool,
+    pub dynamic_focus_glow: bool,
     pub language: String,
     pub home_assistant_webhook: String,
 }
@@ -317,6 +319,8 @@ impl Default for LauncherSettings {
             kids_curfew_enabled: false,
             kids_curfew_hour: 21,
             gaming_hub_enabled: true,
+            reduced_motion: false,
+            dynamic_focus_glow: true,
             language: "en".to_string(),
             home_assistant_webhook: String::new(),
         }
@@ -893,6 +897,14 @@ impl GlassTvEngine {
                 s.gaming_hub_enabled = !s.gaming_hub_enabled;
                 s.gaming_hub_enabled
             }
+            "reduced_motion" => {
+                s.reduced_motion = !s.reduced_motion;
+                s.reduced_motion
+            }
+            "dynamic_focus_glow" => {
+                s.dynamic_focus_glow = !s.dynamic_focus_glow;
+                s.dynamic_focus_glow
+            }
             _ => return false,
         };
         self.last_action = Some(format!("setting:{key}={new_val}"));
@@ -1328,7 +1340,7 @@ impl GlassTvEngine {
         let strings = LocalizedStrings::for_lang(&self.settings.language);
 
         EngineSnapshot {
-            version: "1.3.0".to_string(),
+            version: "1.4.0".to_string(),
             theme: self.theme,
             theme_style,
             settings: self.settings.clone(),
