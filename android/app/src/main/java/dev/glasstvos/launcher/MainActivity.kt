@@ -230,6 +230,9 @@ class MainActivity : AppCompatActivity() {
         if (NativeBridge.isLoaded) {
             nativeHandle = NativeBridge.nativeCreate()
             NativeBridge.nativeSetUploadDir(nativeHandle, filesDir.absolutePath)
+        } else {
+            android.util.Log.e("GlassTvOs", "FATAL: libglass_tvos_core.so failed to load for this CPU ABI (${Build.SUPPORTED_ABIS.joinToString()})")
+            Toast.makeText(this, "Native engine missing for ${Build.SUPPORTED_ABIS.firstOrNull() ?: "CPU"}", Toast.LENGTH_LONG).show()
         }
 
         buildUi()
@@ -2893,6 +2896,7 @@ class MainActivity : AppCompatActivity() {
         if (nativeHandle != 0L) {
             when (keyCode) {
                 KeyEvent.KEYCODE_MENU -> { toggleControlCenter(); return true }
+                KeyEvent.KEYCODE_ALL_APPS -> { toggleAppDrawer(); return true }
                 KeyEvent.KEYCODE_SEARCH -> { showSearchModal(); return true }
                 KeyEvent.KEYCODE_SETTINGS -> { openSettingsScreen(); return true }
                 KeyEvent.KEYCODE_BACK -> {
