@@ -87,7 +87,6 @@ class SettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableImmersiveFullscreen()
         uiFont = loadFont("fonts/custom.ttf", Typeface.NORMAL)
         uiFontBold = loadFont("fonts/custom.ttf", Typeface.BOLD)
         displayMondFont = try {
@@ -139,21 +138,28 @@ class SettingsActivity : Activity() {
 
     @Suppress("DEPRECATION")
     private fun enableImmersiveFullscreen() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false)
-            window.insetsController?.let {
-                it.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        val decor = window.peekDecorView() ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(false)
+                decor.post {
+                    try {
+                        window.insetsController?.let {
+                            it.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                            it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        }
+                    } catch (_: Exception) {}
+                }
+            } else {
+                decor.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_FULLSCREEN
+                        or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    )
             }
-        } else {
-            window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                )
-        }
+        } catch (_: Exception) {}
     }
 
     private fun u(v: Int) = GlassUi.u(this, v)
@@ -372,6 +378,7 @@ class SettingsActivity : Activity() {
         body.addView(rightPanel)
         root.addView(body, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
+        enableImmersiveFullscreen()
     }
 
     private fun renderSidebar() {
