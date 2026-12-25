@@ -102,9 +102,10 @@ class GlassDreamService : DreamService() {
             val customWp = File(filesDir, "custom_wallpaper.png")
             if (customWp.exists()) {
                 val bmp = try { BitmapFactory.decodeFile(customWp.absolutePath) } catch (_: Exception) { null }
-                if (bmp != null) setImageBitmap(bmp) else setImageResource(R.drawable.bg_glass_wallpaper)
+                if (bmp != null) setImageBitmap(bmp)
+                else GlassUi.loadWallpaperForScreen(this@GlassDreamService, R.drawable.bg_glass_wallpaper)?.let { setImageBitmap(it) }
             } else {
-                setImageResource(R.drawable.bg_glass_wallpaper)
+                GlassUi.loadWallpaperForScreen(this@GlassDreamService, R.drawable.bg_glass_wallpaper)?.let { setImageBitmap(it) }
             }
         }
         fallbackWallpaper = wp

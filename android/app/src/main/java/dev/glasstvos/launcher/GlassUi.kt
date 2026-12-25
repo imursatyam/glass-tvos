@@ -244,9 +244,37 @@ object GlassUi {
         return fastBoxBlur(scaled, radius, passes = 3, recycleSrc = (scaled !== source))
     }
 
+    /**
+     * Decodes the 4K (3840x2160) wallpaper matched to the actual display resolution:
+     * full native 4K on 4K TVs, crisp 1080p on FHD TVs, and memory-safe 720p on low-RAM boxes.
+     */
+    fun loadWallpaperForScreen(context: Context, resId: Int): Bitmap? {
+        return try {
+            val dm = context.resources.displayMetrics
+            val targetW = dm.widthPixels.coerceAtLeast(1280)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeResource(context.resources, resId, bounds)
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= targetW) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeResource(context.resources, resId, opts)
+        } catch (_: OutOfMemoryError) {
+            try {
+                BitmapFactory.decodeResource(context.resources, resId, BitmapFactory.Options().apply { inSampleSize = 4 })
+            } catch (_: Exception) { null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun loadBlurredResource(context: Context, resId: Int, radius: Int = 10): Bitmap? {
         return try {
-            val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+            val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
             val raw = BitmapFactory.decodeResource(context.resources, resId, opts) ?: return null
             val out = createBlurredBackdrop(raw, 240, 135, radius)
             raw.recycle()

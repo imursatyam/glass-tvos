@@ -22,6 +22,7 @@ object NativeBridge {
     external fun nativeCycleLanguage(handle: Long): String
     external fun nativeToggleSetting(handle: Long, key: String): Boolean
     external fun nativeSetNightDim(handle: Long, level: Float)
+    external fun nativeSetDockScale(handle: Long, scale: Float)
     external fun nativeSetAppDrawerOpen(handle: Long, open: Boolean)
     external fun nativeSetSettingsOpen(handle: Long, open: Boolean)
     external fun nativeTogglePinApp(handle: Long, pkg: String): Boolean

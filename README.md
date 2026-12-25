@@ -1,6 +1,6 @@
 # Glass TvOs
 
-An open-source, **Rust-powered Android TV / Google TV / Fire OS launcher** (`v1.4.0`) with a translucent **Liquid Glass** interface, 36 crisp vector icons, real Android TV banners, concentric floating Dock morphing into a wide pill nav bar, tvOS-style Control Center tile grid, dedicated two-pane Settings screen with direct Android TV System Settings access, and an embedded Rust phone remote—built automatically into a signed release `.apk` via **GitHub Actions**.
+An open-source, **Rust-powered Android TV / Google TV / Fire OS launcher** (`v1.5.0`) with a translucent **Liquid Glass** interface, 36 crisp vector icons, real Android TV banners, concentric floating Dock morphing into a wide pill nav bar, tvOS-style Control Center tile grid, dedicated two-pane Settings screen with direct Android TV System Settings access, and an embedded Rust phone remote—built automatically into a signed release `.apk` via **GitHub Actions**.
 
 ## Architecture
 - **`core/` (`glass-tvos-core`)** — Pure Rust library compiled to `arm64-v8a` & `armeabi-v7a` via `cargo-ndk`:
@@ -23,7 +23,7 @@ An open-source, **Rust-powered Android TV / Google TV / Fire OS launcher** (`v1.
   - Optional **`HomeRemapAccessibilityService`**, **`MediaNowPlayingService`**, **`UsbMountReceiver`**, and **`WatchNextHelper`**
 - **`.github/workflows/build-apk.yml`** — Runs `cargo test`, builds Rust `.so` binaries, compiles & signs **`GlassTvOs-release-signed.apk`** (release-only), and publishes it to GitHub Releases on every `v*` tag.
 
-## Download & Install (`v1.4.0`)
+## Download & Install (`v1.5.0`)
 1. Download **`GlassTvOs-release-signed.apk`** from the **[Releases](https://github.com/imursatyam/glass-tvos/releases/latest)** page.
 2. Sideload onto your Android TV / Google TV / Fire OS device:
    ```bash

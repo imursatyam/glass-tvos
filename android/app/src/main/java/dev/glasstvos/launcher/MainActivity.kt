@@ -55,11 +55,10 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Glass TvOs v1.4.0 — Polished tvOS 26–inspired Android TV launcher backed by Rust core.
- * Built with open-ui & ui-ux-pro-max patterns: exact tvOS Control Center replica with
- * live circular MemoryGaugeView, interactive Night Dim slider & media transport controls
- * (Prev / Play-Pause / Next), dynamic focus ambient color glow, staggered entrances,
- * first-class Reduced Motion toggle, and dedicated two-pane tvOS SettingsActivity.
+ * Glass TvOs v1.5.0 — Polished tvOS 26–inspired Android TV launcher backed by Rust core.
+ * Native 4K (3840x2160) ribbed smoked-glass wallpaper with display-matched decoding,
+ * sleek resizable Floating Glass Dock (65%-125%, live slider in Control Center & Settings),
+ * exact tvOS Control Center replica, dynamic focus glow, and whole two-pane SettingsActivity.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -296,10 +295,21 @@ class MainActivity : AppCompatActivity() {
         disableClipping(rootLayout)
 
         wallpaperView = ImageView(this).apply {
-            setImageResource(R.drawable.bg_glass_wallpaper)
             scaleType = ImageView.ScaleType.CENTER_CROP
         }
         rootLayout.addView(wallpaperView, FrameLayout.LayoutParams(-1, -1))
+        thread {
+            val crispWp = GlassUi.loadWallpaperForScreen(this, R.drawable.bg_glass_wallpaper)
+            if (crispWp != null) {
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing) wallpaperView.setImageBitmap(crispWp)
+                }
+            } else {
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing) wallpaperView.setImageResource(R.drawable.bg_glass_wallpaper)
+                }
+            }
+        }
 
         // Pre-blurred copy of the wallpaper for smooth frosted glass on ALL Android versions (7–14+)
         blurredWallpaperView = ImageView(this).apply {
@@ -1081,7 +1091,33 @@ class MainActivity : AppCompatActivity() {
         val settings = currentState.optJSONObject("settings") ?: JSONObject()
         val tiltOn = settings.optBoolean("card_tilt_sheen_enabled", true)
         val senior = settings.optBoolean("senior_high_contrast", false)
-        val size = if (senior) u(58) else u(50)
+        val dockScale = settings.optDouble("dock_scale", 0.82).toFloat().coerceIn(0.65f, 1.25f)
+
+        // Sleek proportional dock geometry (default 0.82 => crisp 39u icon instead of bulky 50u!)
+        val baseIconU = if (senior) 54f else 48f
+        val iconU = (baseIconU * dockScale).coerceIn(30f, 68f)
+        val size = GlassUi.u(this, iconU)
+        val padHU = (11f * dockScale).coerceIn(8f, 14f)
+        val padVU = (8f * dockScale).coerceIn(6f, 11f)
+        val gapU = (4.5f * dockScale).coerceIn(3f, 6f)
+        val innerRadU = (iconU * 0.27f).coerceIn(9f, 17f)
+        val outerRadU = innerRadU + padVU
+        val liftU = (8.5f * dockScale).coerceIn(5.5f, 12f)
+        val glyphU = (iconU * 0.50f).toInt().coerceIn(16, 30)
+
+        dockContainer.setPadding(GlassUi.u(this, padHU), GlassUi.u(this, padVU), GlassUi.u(this, padHU), GlassUi.u(this, padVU))
+        dockContainer.background = GlassUi.glassPanel(this, 0.44f, 0.30f, outerRadU, "#0B1222")
+
+        // Dynamically keep tooltip & Top Shelf tightly aligned above the resized Dock halo
+        val focusedTopU = 28f + padVU * 2f + iconU + liftU + (iconU * 0.12f)
+        (dockTooltip.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.bottomMargin = GlassUi.u(this, focusedTopU + 10f)
+            dockTooltip.layoutParams = lp
+        }
+        (topShelfCard.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.bottomMargin = GlassUi.u(this, 28f + padVU * 2f + iconU + 18f)
+            topShelfCard.layoutParams = lp
+        }
 
         for (i in 0 until dockApps.length()) {
             val app = dockApps.getJSONObject(i)
@@ -1094,7 +1130,10 @@ class MainActivity : AppCompatActivity() {
             val wrap = FrameLayout(this).apply {
                 isFocusable = true
                 isClickable = true
-                layoutParams = LinearLayout.LayoutParams(size, size).apply { marginStart = u(5); marginEnd = u(5) }
+                layoutParams = LinearLayout.LayoutParams(size, size).apply {
+                    marginStart = GlassUi.u(this@MainActivity, gapU)
+                    marginEnd = GlassUi.u(this@MainActivity, gapU)
+                }
                 contentDescription = label
             }
             disableClipping(wrap)
@@ -1103,9 +1142,9 @@ class MainActivity : AppCompatActivity() {
                 background = GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
                     intArrayOf(GlassUi.lighten(dom, 0.08f), GlassUi.darken(dom, 0.56f))
-                ).apply { cornerRadius = u(14).toFloat() }
+                ).apply { cornerRadius = GlassUi.u(this@MainActivity, innerRadU).toFloat() }
             }
-            GlassUi.roundedOutline(this, iconBody, 14f)
+            GlassUi.roundedOutline(this, iconBody, innerRadU)
 
             if (realIcon != null) {
                 val iv = ImageView(this).apply {
@@ -1115,7 +1154,7 @@ class MainActivity : AppCompatActivity() {
                 iconBody.addView(iv, FrameLayout.LayoutParams(-1, -1))
             } else {
                 val glyphRes = if (label.contains("Setting", true)) R.drawable.ic_settings else R.drawable.ic_tv
-                iconBody.addView(GlassUi.tintedIcon(this, glyphRes, Color.WHITE, 26).apply {
+                iconBody.addView(GlassUi.tintedIcon(this, glyphRes, Color.WHITE, glyphU).apply {
                     (layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER
                 })
             }
@@ -1130,7 +1169,7 @@ class MainActivity : AppCompatActivity() {
             iconBody.addView(sheen, FrameLayout.LayoutParams(-1, -1))
 
             val halo = View(this).apply {
-                background = GlassUi.focusHalo(this@MainActivity, 14f, Color.WHITE, 2.5f)
+                background = GlassUi.focusHalo(this@MainActivity, innerRadU, Color.WHITE, 2.3f)
                 alpha = 0f
             }
 
@@ -1159,7 +1198,7 @@ class MainActivity : AppCompatActivity() {
                     v.animate()
                         .scaleX(if (hasFocus) 1.24f else 1f)
                         .scaleY(if (hasFocus) 1.24f else 1f)
-                        .translationY(if (hasFocus) -u(10).toFloat() else 0f)
+                        .translationY(if (hasFocus) -GlassUi.u(this@MainActivity, liftU).toFloat() else 0f)
                         .rotationY(if (hasFocus && tiltOn) 5f else 0f)
                         .rotationX(if (hasFocus && tiltOn) -4f else 0f)
                         .setInterpolator(OvershootInterpolator(1.28f))
@@ -1184,16 +1223,21 @@ class MainActivity : AppCompatActivity() {
         // Subtle glass divider
         dockContainer.addView(View(this).apply {
             setBackgroundColor(Color.argb(60, 255, 255, 255))
-            layoutParams = LinearLayout.LayoutParams(u(1).coerceAtLeast(1), u(30)).apply { marginStart = u(8); marginEnd = u(8) }
+            layoutParams = LinearLayout.LayoutParams(u(1).coerceAtLeast(1), (size * 0.60f).toInt()).apply {
+                marginStart = GlassUi.u(this@MainActivity, gapU + 3f)
+                marginEnd = GlassUi.u(this@MainActivity, gapU + 3f)
+            }
         })
 
         // Crisp vector Apps Grid drawer trigger
         val drawerBtn = FrameLayout(this).apply {
             contentDescription = "Open App Drawer"
-            background = GlassUi.solidRounded(this@MainActivity, Color.argb(58, 56, 189, 248), 14f, Color.argb(145, 56, 189, 248))
+            background = GlassUi.solidRounded(this@MainActivity, Color.argb(58, 56, 189, 248), innerRadU, Color.argb(145, 56, 189, 248))
             isFocusable = true; isClickable = true
-            layoutParams = LinearLayout.LayoutParams(size, size).apply { marginEnd = u(4) }
-            val gridIcon = GlassUi.tintedIcon(this@MainActivity, R.drawable.ic_apps_grid, Color.WHITE, 22).apply {
+            layoutParams = LinearLayout.LayoutParams(size, size).apply {
+                marginEnd = GlassUi.u(this@MainActivity, gapU * 0.6f)
+            }
+            val gridIcon = GlassUi.tintedIcon(this@MainActivity, R.drawable.ic_apps_grid, Color.WHITE, (iconU * 0.44f).toInt().coerceIn(15, 26)).apply {
                 (layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER
             }
             addView(gridIcon)
@@ -1211,9 +1255,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 v.animate().cancel()
                 v.animate().scaleX(if (hasFocus) 1.22f else 1f).scaleY(if (hasFocus) 1.22f else 1f)
-                    .translationY(if (hasFocus) -u(10).toFloat() else 0f).setDuration(155).start()
-                v.background = if (hasFocus) GlassUi.solidRounded(this@MainActivity, Color.WHITE, 14f)
-                else GlassUi.solidRounded(this@MainActivity, Color.argb(58, 56, 189, 248), 14f, Color.argb(145, 56, 189, 248))
+                    .translationY(if (hasFocus) -GlassUi.u(this@MainActivity, liftU).toFloat() else 0f).setDuration(155).start()
+                v.background = if (hasFocus) GlassUi.solidRounded(this@MainActivity, Color.WHITE, innerRadU)
+                else GlassUi.solidRounded(this@MainActivity, Color.argb(58, 56, 189, 248), innerRadU, Color.argb(145, 56, 189, 248))
                 gridIcon.drawable?.mutate()?.setTint(if (hasFocus) Color.parseColor("#0B1120") else Color.WHITE)
                 v.elevation = if (hasFocus) u(14).toFloat() else 0f
             }
@@ -1647,6 +1691,78 @@ class MainActivity : AppCompatActivity() {
             sunIcon.drawable?.mutate()?.setTint(fg)
         }
         controlCenterPanel.addView(sliderCard)
+
+        // 4b. Interactive Live Dock Size Slider Pill (D-pad Left/Right resizes Home Dock in real time!)
+        var dockScale = settings.optDouble("dock_scale", 0.82).toFloat().coerceIn(0.65f, 1.25f)
+        val dockSliderCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GlassUi.glassPanel(this@MainActivity, 0.24f, 0.22f, 14f, "#FFFFFF")
+            setPadding(u(12), u(8), u(12), u(9))
+            isFocusable = true; isClickable = true
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = u(7) }
+        }
+        val dockSliderHdr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val dockIcon = GlassUi.tintedIcon(this, R.drawable.ic_home, Color.WHITE, 14)
+        val dockLbl = TextView(this).apply {
+            text = "Dock Size"; textSize = sp(11f); typeface = uiFontBold; setTextColor(Color.WHITE)
+            setPadding(u(7), 0, 0, 0); layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        val dockPct = TextView(this).apply {
+            text = "${(dockScale * 100).toInt()}%"; textSize = sp(11f); fontFeatureSettings = "tnum"
+            typeface = uiFontBold; setTextColor(accent)
+        }
+        dockSliderHdr.addView(dockIcon); dockSliderHdr.addView(dockLbl); dockSliderHdr.addView(dockPct)
+        val dockTrack = FrameLayout(this).apply {
+            background = GlassUi.solidRounded(this@MainActivity, Color.argb(56, 255, 255, 255), 5f)
+            layoutParams = LinearLayout.LayoutParams(-1, u(8)).apply { topMargin = u(6) }
+        }
+        val dockFill = View(this).apply {
+            background = GlassUi.solidRounded(this@MainActivity, accent, 5f)
+        }
+        dockTrack.addView(dockFill, FrameLayout.LayoutParams(0, -1))
+        dockSliderCard.addView(dockSliderHdr)
+        dockSliderCard.addView(dockTrack)
+
+        fun updateDockSliderVisual() {
+            val pct = ((dockScale - 0.65f) / 0.60f).coerceIn(0f, 1f)
+            dockPct.text = "${(dockScale * 100).toInt()}%"
+            dockTrack.post {
+                val lp = dockFill.layoutParams
+                lp.width = (dockTrack.width * pct).toInt()
+                dockFill.layoutParams = lp
+            }
+        }
+        updateDockSliderVisual()
+
+        fun stepDockScale(delta: Float) {
+            dockScale = (dockScale + delta).coerceIn(0.65f, 1.25f)
+            if (nativeHandle != 0L) {
+                NativeBridge.nativeSetDockScale(nativeHandle, dockScale)
+                currentState = try { JSONObject(NativeBridge.nativeGetStateJson(nativeHandle)) } catch (_: Exception) { currentState }
+                saveConfigToDisk()
+            }
+            updateDockSliderVisual()
+            renderDock()
+        }
+        dockSliderCard.setOnClickListener { stepDockScale(if (dockScale >= 1.20f) -0.55f else 0.10f) }
+        dockSliderCard.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> { stepDockScale(0.05f); true }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> { stepDockScale(-0.05f); true }
+                    else -> false
+                }
+            } else false
+        }
+        dockSliderCard.setOnFocusChangeListener { v, hasFocus ->
+            v.background = if (hasFocus) GlassUi.solidRounded(this@MainActivity, Color.WHITE, 14f)
+            else GlassUi.glassPanel(this@MainActivity, 0.24f, 0.22f, 14f, "#FFFFFF")
+            val fg = if (hasFocus) Color.parseColor("#0B1120") else Color.WHITE
+            dockLbl.setTextColor(fg)
+            dockPct.setTextColor(if (hasFocus) Color.parseColor("#0B1120") else accent)
+            dockIcon.drawable?.mutate()?.setTint(fg)
+        }
+        controlCenterPanel.addView(dockSliderCard)
 
         controlCenterPanel.addView(View(this).apply {
             setBackgroundColor(Color.argb(42, 255, 255, 255))

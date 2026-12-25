@@ -264,6 +264,7 @@ pub struct LauncherSettings {
     pub clock_style: ClockStyle,
     pub use_24h_clock: bool,
     pub show_dock: bool,
+    pub dock_scale: f32,
     pub dock_morph_nav_line: bool,
     pub show_top_shelf: bool,
     pub ambient_glow_enabled: bool,
@@ -298,6 +299,7 @@ impl Default for LauncherSettings {
             clock_style: ClockStyle::Mond,
             use_24h_clock: false,
             show_dock: true,
+            dock_scale: 0.82,
             dock_morph_nav_line: true,
             show_top_shelf: false,
             ambient_glow_enabled: true,
@@ -933,6 +935,11 @@ impl GlassTvEngine {
         self.update_sync_snapshot();
     }
 
+    pub fn set_dock_scale(&mut self, scale: f32) {
+        self.settings.dock_scale = scale.clamp(0.65, 1.25);
+        self.update_sync_snapshot();
+    }
+
     pub fn toggle_pin_app(&mut self, package_name: &str) -> bool {
         let res = if let Some(app) = self.apps.iter_mut().find(|a| a.package_name == package_name) {
             app.pinned = !app.pinned;
@@ -1340,7 +1347,7 @@ impl GlassTvEngine {
         let strings = LocalizedStrings::for_lang(&self.settings.language);
 
         EngineSnapshot {
-            version: "1.4.0".to_string(),
+            version: "1.5.0".to_string(),
             theme: self.theme,
             theme_style,
             settings: self.settings.clone(),
@@ -1607,6 +1614,18 @@ mod android_jni {
     ) {
         if let Some(engine) = unsafe { engine_mut(handle) } {
             engine.set_night_dim_level(level);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetDockScale(
+        _env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        scale: jfloat,
+    ) {
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.set_dock_scale(scale);
         }
     }
 

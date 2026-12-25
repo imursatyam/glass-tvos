@@ -34,7 +34,7 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Glass TvOs v1.4.0 — Full-screen tvOS 26–style two-pane Settings app.
+ * Glass TvOs v1.5.0 — Full-screen tvOS 26–style two-pane Settings app.
  * Features colored tvOS icon badges, grouped inset glass cards with hairline dividers,
  * live interactive Hero Previews (Theme Swatch Picker, Clock Preview, OS Status),
  * D-pad Left/Right Night Dim slider, Reduced Motion & Dynamic Focus Glow toggles,
@@ -183,9 +183,10 @@ class SettingsActivity : Activity() {
             val customWp = File(filesDir, "custom_wallpaper.png")
             if (customWp.exists()) {
                 val bmp = try { BitmapFactory.decodeFile(customWp.absolutePath) } catch (_: Exception) { null }
-                if (bmp != null) setImageBitmap(bmp) else setImageResource(R.drawable.bg_glass_wallpaper)
+                if (bmp != null) setImageBitmap(bmp)
+                else GlassUi.loadWallpaperForScreen(this@SettingsActivity, R.drawable.bg_glass_wallpaper)?.let { setImageBitmap(it) }
             } else {
-                setImageResource(R.drawable.bg_glass_wallpaper)
+                GlassUi.loadWallpaperForScreen(this@SettingsActivity, R.drawable.bg_glass_wallpaper)?.let { setImageBitmap(it) }
             }
         }
         root.addView(bg, FrameLayout.LayoutParams(-1, -1))
@@ -254,7 +255,7 @@ class SettingsActivity : Activity() {
             text = "Settings"; textSize = sp(19f); typeface = uiFontBold; setTextColor(Color.WHITE)
         })
         titleCol.addView(TextView(this).apply {
-            text = "Glass TvOs v1.4.0"; textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
+            text = "Glass TvOs v1.5.0"; textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
         })
         header.addView(backBtn)
         header.addView(titleCol)
@@ -500,7 +501,18 @@ class SettingsActivity : Activity() {
                 }
             }
             "home" -> {
+                val previewContainer = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    background = GlassUi.glassPanel(this@SettingsActivity, 0.36f, 0.24f, 20f, "#0B1222")
+                    setPadding(u(16), u(14), u(16), u(14))
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(10) }
+                }
+                contentList.addView(previewContainer)
+                renderMiniDockPreview(previewContainer, settings.optDouble("dock_scale", 0.82).toFloat())
+
                 addSection("DOCK & APP DRAWER") { group ->
+                    addDockSizeRow(group, settings, previewContainer)
                     addToggleRow(group, R.drawable.ic_home, "#0EA5E9", "Floating Glass Dock", "Show the bottom pinned favorite apps dock on Home", "show_dock", settings)
                     addToggleRow(group, R.drawable.ic_sliders, "#6366F1", "Morph Dock into Nav Line", "Collapse dock into an iPhone-style wide white pill in App Drawer", "dock_morph_nav_line", settings)
                     addToggleRow(group, R.drawable.ic_play, "#F43F5E", "Top Shelf (Continue Watching)", "Show Watch Next / Now Playing resume card above Dock", "show_top_shelf", settings)
@@ -622,7 +634,7 @@ class SettingsActivity : Activity() {
                     }
                 }
                 addSection("ABOUT GLASS TVOS") { group ->
-                    addActionRow(group, R.drawable.ic_sync, "#14B8A6", "Version", "Rust Core + Liquid Glass Android TV Launcher", "v1.4.0") {}
+                    addActionRow(group, R.drawable.ic_sync, "#14B8A6", "Version", "Rust Core + Liquid Glass Android TV Launcher", "v1.5.0") {}
                     addActionRow(group, R.drawable.ic_shield, "#64748B", "Architecture", "Pure Rust core (.so) + Native Kotlin TV UI", "Release") {}
                 }
             }
@@ -773,6 +785,110 @@ class SettingsActivity : Activity() {
         addStat("RAM Used", "$usedPct%", if (usedPct > 80) "#FBBF24" else "#38BDF8")
         addStat("Free Storage", "${freeGb} GB", "#A78BFA")
         contentList.addView(row)
+    }
+
+    private fun dockScaleLabel(scale: Float): String {
+        val pct = (scale * 100).toInt()
+        val tag = when {
+            scale <= 0.72f -> "Mini"
+            scale <= 0.88f -> "Sleek"
+            scale <= 1.05f -> "Standard"
+            else -> "Large"
+        }
+        return "$pct% · $tag"
+    }
+
+    /** Live mini Dock preview inside Settings -> Home & Dock that resizes in real time. */
+    private fun renderMiniDockPreview(container: LinearLayout, scale: Float) {
+        container.removeAllViews()
+        val s = scale.coerceIn(0.65f, 1.25f)
+        val iconU = (36f * s).coerceIn(22f, 48f)
+        val padHU = (10f * s).coerceIn(7f, 13f)
+        val padVU = (7f * s).coerceIn(5f, 10f)
+        val innerRadU = (iconU * 0.27f).coerceIn(7f, 13f)
+
+        container.addView(TextView(this).apply {
+            text = "LIVE DOCK PREVIEW  •  ${dockScaleLabel(s)}"
+            textSize = sp(10f); letterSpacing = 0.09f; typeface = uiFontBold
+            setTextColor(Color.parseColor("#B8C7DC"))
+            setPadding(0, 0, 0, u(10))
+        })
+
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = GlassUi.glassPanel(this@SettingsActivity, 0.44f, 0.30f, innerRadU + padVU, "#0B1222")
+            setPadding(GlassUi.u(this@SettingsActivity, padHU), GlassUi.u(this@SettingsActivity, padVU), GlassUi.u(this@SettingsActivity, padHU), GlassUi.u(this@SettingsActivity, padVU))
+        }
+        val colors = listOf("#EF4444", "#B91C1C", "#818CF8", "#10B981", "#38BDF8")
+        colors.forEachIndexed { idx, hex ->
+            pill.addView(View(this).apply {
+                background = GlassUi.solidRounded(
+                    this@SettingsActivity,
+                    GlassUi.parseColorSafe(hex),
+                    innerRadU,
+                    if (idx == 0) Color.WHITE else null,
+                    if (idx == 0) 2f else 0f
+                )
+                layoutParams = LinearLayout.LayoutParams(GlassUi.u(this@SettingsActivity, iconU), GlassUi.u(this@SettingsActivity, iconU)).apply {
+                    marginStart = GlassUi.u(this@SettingsActivity, 3.5f * s)
+                    marginEnd = GlassUi.u(this@SettingsActivity, 3.5f * s)
+                }
+            })
+        }
+        pill.addView(View(this).apply {
+            setBackgroundColor(Color.argb(60, 255, 255, 255))
+            layoutParams = LinearLayout.LayoutParams(u(1).coerceAtLeast(1), GlassUi.u(this@SettingsActivity, iconU * 0.58f)).apply {
+                marginStart = u(6); marginEnd = u(6)
+            }
+        })
+        pill.addView(FrameLayout(this).apply {
+            background = GlassUi.solidRounded(this@SettingsActivity, Color.argb(68, 56, 189, 248), innerRadU, Color.argb(145, 56, 189, 248))
+            layoutParams = LinearLayout.LayoutParams(GlassUi.u(this@SettingsActivity, iconU), GlassUi.u(this@SettingsActivity, iconU))
+            addView(GlassUi.tintedIcon(this@SettingsActivity, R.drawable.ic_apps_grid, Color.WHITE, (iconU * 0.46f).toInt().coerceIn(11, 20)).apply {
+                (layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER
+            })
+        })
+        container.addView(pill)
+    }
+
+    /** Interactive D-pad Left/Right Dock Size slider backed directly by Rust core. */
+    private fun addDockSizeRow(group: LinearLayout, settings: JSONObject, previewContainer: LinearLayout) {
+        addDividerIfNeeded(group)
+        var scale = settings.optDouble("dock_scale", 0.82).toFloat().coerceIn(0.65f, 1.25f)
+        val row = createBaseRow(R.drawable.ic_sliders, "#0EA5E9", "Dock Size", "Press Left/Right D-pad or OK to resize icons & bar (65%–125%)")
+        val valueText = TextView(this).apply {
+            text = dockScaleLabel(scale)
+            textSize = sp(12f); fontFeatureSettings = "tnum"; typeface = uiFontBold; setTextColor(accentColor())
+            setPadding(u(8), 0, u(4), 0)
+        }
+        row.addView(valueText)
+
+        fun applyScale(delta: Float) {
+            scale = (scale + delta).coerceIn(0.65f, 1.25f)
+            if (nativeHandle != 0L) {
+                NativeBridge.nativeSetDockScale(nativeHandle, scale)
+                saveConfig()
+                refreshState()
+            }
+            valueText.text = dockScaleLabel(scale)
+            renderMiniDockPreview(previewContainer, scale)
+        }
+
+        row.setOnClickListener { applyScale(if (scale >= 1.20f) -0.55f else 0.10f) }
+        row.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> { applyScale(0.05f); true }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (scale > 0.66f) { applyScale(-0.05f); true }
+                        else { sidebarRowViews.getOrNull(selectedCategory)?.requestFocus(); true }
+                    }
+                    else -> false
+                }
+            } else false
+        }
+        group.addView(row)
     }
 
     /** Interactive D-pad Left/Right Night Dim slider row backed directly by Rust core. */
