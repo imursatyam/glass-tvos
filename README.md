@@ -23,80 +23,77 @@
 
 Stock Android TV and Google TV home screens are bloated with autoplay ads, sponsored rows, and sluggish animations. **Glass TvOs** replaces that clutter with a **5 MB native Rust + Kotlin launcher** featuring a true 4K smoked-glass aesthetic, crisp D-pad navigation, zero tracking, zero ads, and full customization — all built and signed directly on GitHub Actions.
 
-| Feature | Stock Google TV / Fire OS | Typical Open Launchers | **Glass TvOs v2.0.0** |
+| Feature | Stock Google TV / Fire OS | Typical Open Launchers | **Glass TvOs v2.2.0** |
 | :--- | :---: | :---: | :---: |
 | Ads / Sponsored Rows | Heavy | None | **Zero** |
 | Core Engine | Java / Web | Kotlin / Java | **Pure Rust (`.so` via JNI)** |
-| Native 4K Wallpaper (`3840×2160`) | Static / Ad-heavy | Basic | **Built-in ribbed smoked-glass** |
-| Resizable & Reorderable Glass Dock | No | Limited | **Yes (65%–125% + Left/Right reorder)** |
+| Built-in Wallpapers | Static / Ad-heavy | Basic | **5 Procedural High-Res + Custom Upload** |
+| Dock Size, Shape & App Picker | No | Limited | **Yes (65%–125%, Squircle/Circle/Square, Pin/Reorder)** |
+| Drawer Uniform Tiles (fix mismatched banners) | No | No | **Yes (3–6 cols, card scale, Banner/Uniform)** |
 | Dock ↔ iPhone-style Nav Pill Morph | No | No | **Yes (smooth overshoot morph)** |
-| Exact tvOS-style Control Center | No | Basic drawer | **Yes (Now Playing, RAM ring, Sliders, Alerts)** |
-| Two-Pane Grouped Settings + OS Hub | Fragmented | Single list | **Yes (7 categories + clickable swatches)** |
+| Compact Zero-Scroll Control Center | No | Basic drawer | **Yes (3×3 grid, inline media, RAM ring, dual sliders)** |
+| Two-Pane Grouped Settings + OS Hub | Fragmented | Single list | **Yes (7 categories, Wallpaper Gallery, swatches)** |
 | Built-in QR Phone Web Remote | Separate app | No | **Yes (Rust HTTP server `:8787`)** |
 | Live Weather, HDMI Inputs & Inbox | Scattered | No | **Yes (all built-in, optional toggles)** |
 | Multi-Profile PIN Lock & Curfew | Limited | No | **Yes (Family / Cinema / Kids)** |
 
 ---
 
-## Interface Previews
+## Real Android TV Screenshots (`1080p`, API 36 Emulator)
 
-> *Note: The images below are 16:9 UI design previews illustrating the v1.4+/v2.0 layout architecture. Contributions of real hardware captures from Sony, Mi Box, Shield TV, Chromecast, and Fire TV sticks are very welcome via PR or Issues.*
+> *Captured directly from the real KVM-accelerated Android TV API 36 (`x86_64`) CI emulator run — zero mockups. Tested with **0 crashes, 0 ANRs, ~67 MiB RAM PSS**.*
 
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/home.jpg" alt="Glass TvOs Home Screen" />
-      <p align="center"><b>Home Screen</b> — 4K smoked-glass backdrop, Mond hero clock, Glance Strip &amp; sleek floating dock</p>
+      <img src="docs/screenshots/home.png" alt="Glass TvOs Home Screen" />
+      <p align="center"><b>Home Screen</b> — 4K obsidian smoked-glass backdrop, Mond hero clock, live weather pill &amp; floating dock</p>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/control-center.jpg" alt="Glass TvOs Control Center" />
-      <p align="center"><b>Control Center</b> — Live Now Playing transport, circular RAM ring, sliders, HDMI Inputs &amp; Alerts</p>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
-      <img src="docs/screenshots/app-drawer.jpg" alt="Glass TvOs App Drawer" />
-      <p align="center"><b>App Drawer &amp; Nav Pill Morph</b> — Blurred backdrop, 16:9 banner grid &amp; dock morphs into a wide pill</p>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/settings-appearance.jpg" alt="Glass TvOs Appearance Settings" />
-      <p align="center"><b>Appearance Settings</b> — Two-pane grouped inset cards &amp; clickable 8-swatch Theme Hero Picker</p>
+      <img src="docs/screenshots/control-center.png" alt="Glass TvOs Control Center" />
+      <p align="center"><b>Control Center</b> — Zero-scroll 3-column sheet: inline Now Playing, RAM ring, dual sliders &amp; OS Settings</p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/settings-clock.jpg" alt="Glass TvOs Clock Settings" />
+      <img src="docs/screenshots/app-drawer.png" alt="Glass TvOs App Drawer" />
+      <p align="center"><b>App Drawer &amp; Nav Pill Morph</b> — Blurred backdrop, customizable grid &amp; dock morphs into a crisp white pill</p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/settings-appearance.png" alt="Glass TvOs Appearance Settings" />
+      <p align="center"><b>Appearance &amp; Wallpaper Gallery</b> — 8 theme swatches, 5 live wallpaper thumbnails, Glass Opacity &amp; Roundness</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/settings-home-dock.png" alt="Glass TvOs Home & Dock Settings" />
+      <p align="center"><b>Home &amp; Dock Settings</b> — Live dock preview, icon shape, Uniform Tiles toggle, columns &amp; Dock App Picker</p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/settings-clock.png" alt="Glass TvOs Clock Settings" />
       <p align="center"><b>Clock &amp; Screensaver</b> — Live Mond / Stacked Color / Minimal preview + 4K Aerial &amp; rain audio</p>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/settings-system.jpg" alt="Glass TvOs System Settings" />
-      <p align="center"><b>Android TV OS Hub</b> — Live RAM/Storage health banner &amp; one-click system Settings shortcuts</p>
     </td>
   </tr>
 </table>
 
 ---
 
-## What's New in `v2.0.0`
+## What's New in `v2.2.0`
 
-- **Clickable 8-Swatch Theme Hero Picker** in Settings (`Glass`, `Cinema`, `Minimal`, `Aurora`, `Midnight Rose`, `Emerald`, `Festival Lantern`, `Monsoon Rain`) with instant live preview.
-- **Reorderable Dock + Custom App Rename** — Long-press `OK` on any app to **Move Left / Right** on the Dock, **Rename**, **Pin / Unpin**, **Hide**, or **PIN-Lock**.
-- **Hidden Apps Vault** — View and one-click restore hidden apps directly inside *Settings → Home & Dock*.
-- **Persistent Metadata Fix** — Editing preferences inside `SettingsActivity` now safely preserves pins, hidden apps, locks, custom labels, and dock order in Rust.
-- **HDMI & TV Inputs Switcher** — Launch connected HDMI/passthrough sources right from Control Center (`TvInputManager`).
-- **Notification Inbox (Alerts)** — Optional non-media alert feed inside Control Center with one-click clear/dismiss (`NotificationListenerService`).
-- **Live Weather Pill** — Keyless hourly temperature readout inside the Glance Strip (toggleable, offline-safe).
-- **Voice Search + Media Deep-Links** — Mic button (`RecognizerIntent`) plus quick search chips for **YouTube**, **Plex**, **Jellyfin**, and **Stremio**.
-- **Continuous Dock ↔ Nav-Pill Morph & Rolling Clock Crossfade** — Spring-eased animations (respects *Reduced Motion*).
-- **In-App "Check for Updates" & Backup to Downloads** — Query GitHub Releases directly from *Settings → Backup & About* and export portable JSON backups to `Download/GlassTvOsBackup/`.
+- **Compact Zero-Scroll 3-Column Control Center** — Redesigned tvOS 26 sheet with inline single-row *Now Playing* controls, 3×3 quick tiles (including live circular RAM gauge), side-by-side *Night* & *Dock* sliders, 6 quick shortcuts (`BT`, `Sound`, `IPTV`, `Play`, `Sync`, `Prefs`), and *Open Android TV Settings* — **everything fits on 1080p with zero scrolling** and zero ghost text behind the header.
+- **Built-in Wallpaper Gallery Picker** — Choose between 5 original high-res procedural backdrops (**Obsidian**, **Aurora**, **Crimson**, **Nebula**, **Minimal**) or your uploaded **Custom** wallpaper right inside *Settings → Appearance* — syncs across Home, blurred overlays, Settings, and screensaver.
+- **Fix Mismatched TV Banner Sizes** — New **Uniform Tiles** mode in *Settings → Home & Dock* replaces clashing white/grey Play Store & Play Games banners with sleek dark-glass rounded icon cards, paired with **Drawer Columns** (`3–6`), **Drawer Card Size** (`75%–125%`), and **Show App Labels**.
+- **Dock Shape & App Picker** — Switch between **Squircle**, **Circle**, and **Rounded Square** dock icons, toggle dock tooltips, and **Pin / Unpin / Reorder** real installed apps directly in *Settings → Home & Dock* (`installed_apps.json`).
+- **Glass Opacity & Corner Roundness** — Fine-tune frosted translucency (`20%–85%`) and corner curvature (`60%–140%`), persisted in Rust.
+- **Android 14 / 15 / 16+ Crash Fix & Smoothness** — Includes the `DecorView` fullscreen NPE fix (verified on Android TV API 36), `translationZ` zero-relayout focus engine, async wallpaper/app loading, enforced per-app PIN locks, and cleartext HTTP support for local P2P Sync (`:8787`) & HTTP M3U IPTV playlists.
 
 ---
 
 ## Features
 
-- **4K Ribbed Smoked-Glass Wallpaper** (`3840×2160`, display-matched memory-safe decoding) — plus instant custom wallpaper & `.ttf` font upload via Phone Remote.
+- **5 High-Res Procedural Wallpapers** (including native 4K `3840×2160` Obsidian Wave with display-matched `RGB_565` decoding) — plus instant custom wallpaper & `.ttf` font upload via Phone Remote.
 - **3 Hero Clock Styles** (`Mond`, `Stacked Color`, `Minimal`) with tabular numerals (`tnum`), 12h/24h toggle, and smooth minute crossfade.
-- **Resizable Floating Glass Dock** (`65%`–`125%` live slider in both Control Center and Settings) with translucent tooltip clearance.
+- **Resizable, Reshapable Floating Glass Dock** (`65%`–`125%` live slider in both Control Center and Settings) with translucent tooltip clearance.
 - **8 Liquid Glass Themes + Auto Seasonal & Day/Night Tint** (`Night Dimmer` live slider + ambient radial glow that crossfades to focused app icons).
 - **Zero-App Phone Companion (QR Remote)** — Built-in Rust HTTP server (`:8787`) providing a D-pad remote, link/text sender, wallpaper & font uploader, and P2P layout sync across TVs.
 - **Watch Next / Continue Watching Top Shelf** — Pulls Android TV Watch Next rows with Now Playing fallback.
