@@ -58,6 +58,7 @@ object NotificationInboxState {
 }
 
 object NowPlayingState {
+    @Volatile var notificationKey: String = ""
     @Volatile var title: String = ""
     @Volatile var artist: String = ""
     @Volatile var packageName: String = ""
@@ -108,6 +109,7 @@ class MediaNowPlayingService : NotificationListenerService() {
         if (category == Notification.CATEGORY_TRANSPORT || extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) {
             val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
             if (title.isNotEmpty()) {
+                NowPlayingState.notificationKey = sbn.key.orEmpty()
                 NowPlayingState.title = title
                 NowPlayingState.artist = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().trim()
                 NowPlayingState.packageName = sbn.packageName.orEmpty()
@@ -161,7 +163,10 @@ class MediaNowPlayingService : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         if (sbn == null) return
         NotificationInboxState.removeByKey(sbn.key)
-        if (sbn.packageName == NowPlayingState.packageName) {
+        val sameKey = NowPlayingState.notificationKey.isNotEmpty() && sbn.key == NowPlayingState.notificationKey
+        val fallbackSamePkg = NowPlayingState.notificationKey.isEmpty() && sbn.packageName == NowPlayingState.packageName
+        if (sameKey || fallbackSamePkg) {
+            NowPlayingState.notificationKey = ""
             NowPlayingState.title = ""
             NowPlayingState.artist = ""
             NowPlayingState.packageName = ""

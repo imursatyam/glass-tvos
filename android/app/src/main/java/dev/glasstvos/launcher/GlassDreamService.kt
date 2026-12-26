@@ -1,7 +1,6 @@
 package dev.glasstvos.launcher
 
 import android.animation.ValueAnimator
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -38,12 +37,13 @@ class GlassDreamService : DreamService() {
     private var fallbackWallpaper: ImageView? = null
     private var animator: ValueAnimator? = null
     private var shiftStep = 0
+    @Volatile private var cachedSettings: JSONObject = JSONObject()
     @Volatile private var ambientRunning = false
 
     private val tickRunnable = object : Runnable {
         override fun run() {
             val now = Date()
-            val settings = readSettingsJson()
+            val settings = cachedSettings
             val use24 = settings.optBoolean("use_24h_clock", false)
             val clockStyle = settings.optString("clock_style", "mond")
             val timeFmt = if (use24) "HH:mm" else "hh:mm a"
@@ -92,6 +92,7 @@ class GlassDreamService : DreamService() {
         isScreenBright = false
 
         val settings = readSettingsJson()
+        cachedSettings = settings
         val clockStyle = settings.optString("clock_style", "mond")
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#04060D")) }
@@ -236,14 +237,14 @@ class GlassDreamService : DreamService() {
             start()
         }
 
-        if (readSettingsJson().optBoolean("screensaver_ambient_sound", false)) {
+        if (cachedSettings.optBoolean("screensaver_ambient_sound", false)) {
             startAmbientRainAudio()
         }
     }
 
     private fun startAmbientRainAudio() {
         ambientRunning = true
-        thread {
+        thread(isDaemon = true) {
             val sampleRate = 22050
             val minBuf = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(2048)
             val track = try {
@@ -286,7 +287,9 @@ class GlassDreamService : DreamService() {
         ambientRunning = false
         handler.removeCallbacksAndMessages(null)
         animator?.cancel()
+        clockColumn?.animate()?.cancel()
         videoView?.stopPlayback()
+        videoView = null
         fallbackWallpaper?.setImageDrawable(null)
         fallbackWallpaper = null
         super.onDetachedFromWindow()

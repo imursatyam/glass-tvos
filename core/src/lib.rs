@@ -686,9 +686,27 @@ fn redact_config_for_sync(json: &str) -> String {
 }
 
 fn atomic_write(dest: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = dest.with_extension("tmp");
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_else(|| "upload".into());
+    let tmp = dest.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
     std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, dest)
+    if let Err(err) = std::fs::rename(&tmp, dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+struct WorkerGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 fn write_http_response(
@@ -1426,13 +1444,13 @@ impl GlassTvEngine {
     }
 
     pub fn set_app_label(&mut self, package_name: &str, label: &str) {
-        let trimmed = label.trim();
+        let trimmed: String = label.trim().chars().take(64).collect();
         if trimmed.is_empty() {
             self.custom_labels.remove(package_name);
         } else {
-            self.custom_labels.insert(package_name.to_string(), trimmed.to_string());
+            self.custom_labels.insert(package_name.to_string(), trimmed.clone());
             if let Some(app) = self.apps.iter_mut().find(|a| a.package_name == package_name) {
-                app.label = trimmed.to_string();
+                app.label = trimmed;
             }
         }
         self.last_action = Some(format!("rename:{package_name}"));
@@ -1689,13 +1707,14 @@ impl GlassTvEngine {
                             continue;
                         }
                         active_workers.fetch_add(1, Ordering::Relaxed);
-                        let workers_ref = active_workers.clone();
+                        let _worker_guard = WorkerGuard(active_workers.clone());
                         let queue = queue.clone();
                         let sync_data = sync_data.clone();
                         let upload_dir_arc = upload_dir_arc.clone();
                         let token_arc = token_arc.clone();
 
                         thread::spawn(move || {
+                            let _guard = _worker_guard;
                             let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                             let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(3)));
                             let _ = stream.set_nodelay(true);
@@ -1735,7 +1754,7 @@ impl GlassTvEngine {
                                             }
                                         }
                                         if let Some(h_end) = header_end {
-                                            if data.len() >= h_end + content_length {
+                                            if data.len() >= h_end.saturating_add(content_length) {
                                                 break;
                                             }
                                         }
@@ -1752,7 +1771,6 @@ impl GlassTvEngine {
                                     b"File exceeds 8 MB limit",
                                     false,
                                 );
-                                workers_ref.fetch_sub(1, Ordering::Relaxed);
                                 return;
                             }
 
@@ -1799,7 +1817,6 @@ impl GlassTvEngine {
                                     REMOTE_HTML.as_bytes(),
                                     true,
                                 );
-                                workers_ref.fetch_sub(1, Ordering::Relaxed);
                                 return;
                             }
 
@@ -1820,7 +1837,6 @@ impl GlassTvEngine {
                                         b"Cross-origin request blocked",
                                         false,
                                     );
-                                    workers_ref.fetch_sub(1, Ordering::Relaxed);
                                     return;
                                 }
                             }
@@ -1839,7 +1855,6 @@ impl GlassTvEngine {
                                     b"Invalid or missing pairing code",
                                     false,
                                 );
-                                workers_ref.fetch_sub(1, Ordering::Relaxed);
                                 return;
                             }
 
@@ -1941,7 +1956,6 @@ impl GlassTvEngine {
                             } else {
                                 write_http_response(&mut stream, "404 Not Found", "text/plain; charset=utf-8", b"Not found", false);
                             }
-                            workers_ref.fetch_sub(1, Ordering::Relaxed);
                         });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -2002,7 +2016,7 @@ impl GlassTvEngine {
                 return Some("back".to_string());
             }
             NavKey::Left if count > 0 => {
-                if self.focused_index % self.columns > 0 {
+                if !self.focused_index.is_multiple_of(self.columns) {
                     self.focused_index -= 1;
                 }
             }

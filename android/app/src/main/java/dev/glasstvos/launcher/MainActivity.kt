@@ -2693,7 +2693,6 @@ class MainActivity : AppCompatActivity() {
             oct[0] == 10 -> true
             oct[0] == 192 && oct[1] == 168 -> true
             oct[0] == 172 && oct[1] in 16..31 -> true
-            oct[0] == 169 && oct[1] == 254 -> true
             else -> false
         }
     }

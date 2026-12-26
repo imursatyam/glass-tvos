@@ -831,7 +831,13 @@ class SettingsActivity : Activity() {
             inner.addView(input)
             addActionRow(inner, R.drawable.ic_check, "#10B981", "Save Webhook URL", "Blank disables smart home trigger", "Save") {
                 if (nativeHandle != 0L) {
-                    NativeBridge.nativeSetHomeAssistantWebhook(nativeHandle, input.text.toString().trim())
+                    val raw = input.text.toString().trim()
+                    val lower = raw.lowercase()
+                    if (raw.isNotEmpty() && !lower.startsWith("http://") && !lower.startsWith("https://")) {
+                        Toast.makeText(this, "Webhook URL must start with http:// or https://", Toast.LENGTH_SHORT).show()
+                        return@addActionRow
+                    }
+                    NativeBridge.nativeSetHomeAssistantWebhook(nativeHandle, raw)
                     saveConfig(); refreshState(); hideSettingsModal(); rerenderPreservingFocus("action:Home Assistant Webhook")
                 }
             }
@@ -1327,10 +1333,17 @@ class SettingsActivity : Activity() {
         }
     }
 
-    /** Exports config JSON to Download/GlassTvOsBackup with scoped-storage fallback. */
+    /** Exports config JSON to Download/GlassTvOsBackup with scoped-storage fallback (secrets redacted). */
     private fun exportBackupToDownloads() {
         saveConfigNow(async = false)
-        val payload = try { configFile.readText() } catch (_: Exception) { "{}" }
+        val rawPayload = try { configFile.readText() } catch (_: Exception) { "{}" }
+        val payload = try {
+            val root = JSONObject(rawPayload)
+            root.optJSONObject("settings")?.put("home_assistant_webhook", "")
+            root.toString(2)
+        } catch (_: Exception) {
+            rawPayload
+        }
         val targetDirs = listOfNotNull(
             File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "GlassTvOsBackup"),
             getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(it, "GlassTvOsBackup") },
@@ -1341,7 +1354,7 @@ class SettingsActivity : Activity() {
                 if (!dir.exists()) dir.mkdirs()
                 val outFile = File(dir, "glass_tvos_config.json")
                 outFile.writeText(payload)
-                Toast.makeText(this, "Backup saved: ${outFile.absolutePath}", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Backup saved (webhooks redacted): ${outFile.absolutePath}", Toast.LENGTH_LONG).show()
                 return
             } catch (_: Exception) {}
         }
