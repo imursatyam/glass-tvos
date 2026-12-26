@@ -23,7 +23,7 @@
 
 Stock Android TV and Google TV home screens are bloated with autoplay ads, sponsored rows, and sluggish animations. **Glass TvOs** replaces that clutter with a **5 MB native Rust + Kotlin launcher** featuring a true 4K smoked-glass aesthetic, crisp D-pad navigation, zero tracking, zero ads, and full customization — all built and signed directly on GitHub Actions.
 
-| Feature | Stock Google TV / Fire OS | Typical Open Launchers | **Glass TvOs v2.2.0** |
+| Feature | Stock Google TV / Fire OS | Typical Open Launchers | **Glass TvOs v2.3.0** |
 | :--- | :---: | :---: | :---: |
 | Ads / Sponsored Rows | Heavy | None | **Zero** |
 | Core Engine | Java / Web | Kotlin / Java | **Pure Rust (`.so` via JNI)** |
@@ -33,15 +33,15 @@ Stock Android TV and Google TV home screens are bloated with autoplay ads, spons
 | Dock ↔ iPhone-style Nav Pill Morph | No | No | **Yes (smooth overshoot morph)** |
 | Compact Zero-Scroll Control Center | No | Basic drawer | **Yes (3×3 grid, inline media, RAM ring, dual sliders)** |
 | Two-Pane Grouped Settings + OS Hub | Fragmented | Single list | **Yes (7 categories, Wallpaper Gallery, swatches)** |
-| Built-in QR Phone Web Remote | Separate app | No | **Yes (Rust HTTP server `:8787`)** |
+| Built-in QR Phone Web Remote | Separate app | No | **Yes (Token-paired Rust HTTP server `:8787`)** |
 | Live Weather, HDMI Inputs & Inbox | Scattered | No | **Yes (all built-in, optional toggles)** |
-| Multi-Profile PIN Lock & Curfew | Limited | No | **Yes (Family / Cinema / Kids)** |
+| Multi-Profile PIN Lock & Curfew | Limited | No | **Yes (Family / Cinema / Kids + lockout)** |
 
 ---
 
 ## Real Android TV Screenshots (`1080p`, API 36 Emulator)
 
-> *Captured directly from the real KVM-accelerated Android TV API 36 (`x86_64`) CI emulator run — zero mockups. Tested with **0 crashes, 0 ANRs, ~67 MiB RAM PSS**.*
+> *Captured directly from the real KVM-accelerated Android TV API 36 (`x86_64`) CI emulator run — zero mockups. Tested with **0 crashes, 0 ANRs, ~76 MiB RAM PSS**.*
 
 <table>
   <tr>
@@ -78,14 +78,27 @@ Stock Android TV and Google TV home screens are bloated with autoplay ads, spons
 
 ---
 
-## What's New in `v2.2.0`
+## What's New in `v2.3.0`
 
-- **Compact Zero-Scroll 3-Column Control Center** — Redesigned tvOS 26 sheet with inline single-row *Now Playing* controls, 3×3 quick tiles (including live circular RAM gauge), side-by-side *Night* & *Dock* sliders, 6 quick shortcuts (`BT`, `Sound`, `IPTV`, `Play`, `Sync`, `Prefs`), and *Open Android TV Settings* — **everything fits on 1080p with zero scrolling** and zero ghost text behind the header.
-- **Built-in Wallpaper Gallery Picker** — Choose between 5 original high-res procedural backdrops (**Obsidian**, **Aurora**, **Crimson**, **Nebula**, **Minimal**) or your uploaded **Custom** wallpaper right inside *Settings → Appearance* — syncs across Home, blurred overlays, Settings, and screensaver.
-- **Fix Mismatched TV Banner Sizes** — New **Uniform Tiles** mode in *Settings → Home & Dock* replaces clashing white/grey Play Store & Play Games banners with sleek dark-glass rounded icon cards, paired with **Drawer Columns** (`3–6`), **Drawer Card Size** (`75%–125%`), and **Show App Labels**.
-- **Dock Shape & App Picker** — Switch between **Squircle**, **Circle**, and **Rounded Square** dock icons, toggle dock tooltips, and **Pin / Unpin / Reorder** real installed apps directly in *Settings → Home & Dock* (`installed_apps.json`).
-- **Glass Opacity & Corner Roundness** — Fine-tune frosted translucency (`20%–85%`) and corner curvature (`60%–140%`), persisted in Rust.
-- **Android 14 / 15 / 16+ Crash Fix & Smoothness** — Includes the `DecorView` fullscreen NPE fix (verified on Android TV API 36), `translationZ` zero-relayout focus engine, async wallpaper/app loading, enforced per-app PIN locks, and cleartext HTTP support for local P2P Sync (`:8787`) & HTTP M3U IPTV playlists.
+- **Fixed & Paired QR Phone Web Remote (`:8787`)** — Complete overhaul of the built-in Rust HTTP remote server:
+  - Per-session **pairing token** embedded in the QR code (and displayed for manual entry), verified in constant time via `X-Glass-Token` header or `?token=`.
+  - **Real Android TV controls**: D-pad now dispatches real `KeyEvent` navigation across Dock/Drawer/Control Center/Settings, plus new **Home**, **Settings**, **Vol − / + / Mute**, and **Prev / Play-Pause / Next** media buttons.
+  - **Multi-byte UTF-8 search decoding** (Hindi, Tamil, Spanish, emoji) and proper multi-param query parsing.
+  - **Server lifecycle fix**: `MainActivity` exclusively owns `:8787` and automatically starts/stops it on config restore (fixing the bug where enabling from Settings stopped the server on return/reboot).
+  - **Atomic validated uploads**: Checks real PNG/JPG/WebP and TTF/OTF/WOFF magic bytes, enforces 8 MB limit (`413`), and forces live font reload on TV.
+  - **Bounded worker pool** (8 concurrent connections) with short timeouts so a stalled socket never freezes remote clicks.
+- **Security Hardening (`UnitOneAI/SecuritySkills` Audit)** — Applied OWASP ASVS 4.0.3 / API Top 10:2023 / CWE Top 25 checks:
+  - CSRF `Origin`/`Host` validation, LAN-only IPv4/IPv6 peer check, `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `X-Frame-Options: DENY`.
+  - Secret redaction: `home_assistant_webhook` is stripped from HTTP `/sync/export` payloads.
+  - Strict scheme allowlists for remote `open_url:` (`http`/`https`), IPTV streams (`http`/`https`/`rtsp`/`rtmp`), and Home Assistant webhooks (`instanceFollowRedirects = false`).
+  - Sanitized `Intent.parseUri()` on Android TV *Watch Next* rows (strips `component`, `selector`, grant-URI flags, blocks self-package).
+  - **P2P Sync** restricted to private LAN IPv4 addresses with pairing token, 4s timeout, and 512 KiB limit; **OTA updater** pinned strictly to `https://github.com/imursatyam/glass-tvos/releases/`.
+  - **5-attempt PIN lockout** (30s cooldown) + upgraded multi-round domain-separated PIN hash with constant-time compare.
+  - `android:allowBackup="false"`, `network_security_config.xml` (TLS enforced on GitHub & weather), scoped internal USB broadcast, and bounded `import_config_json` (512 KiB).
+- **Neutral Wallpaper-Matched Smoked Glass** — Replaced blue-purple panel tints and heavy scrims across Control Center, App Drawer, Modals, and Settings so your chosen wallpaper shines through cleanly.
+- **Corner Logo & Theme Badge Toggles** — Independently hide/show the top-left `Glass TvOs` logo/name and theme badge in *Settings → Home & Dock*.
+- **Settings Focus & Scroll Preservation** — Selecting toggles, swatches, wallpapers, or reordering dock apps no longer throws focus back to the top.
+- **Live Integrations** — Home Assistant Movie Night webhook trigger, custom Dashboard Widgets manager, Per-App Launch Rules (`Auto Night Mode`, `Warn if VPN Disconnected`), configurable Kids Curfew Hour (`17:00–23:00`), live app install/uninstall listener, and Reset Custom Font action.
 
 ---
 
