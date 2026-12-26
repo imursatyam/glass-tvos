@@ -29,8 +29,16 @@ object WeatherHelper {
                     setRequestProperty("User-Agent", "GlassTvOs/2.0")
                 }
                 if (conn.responseCode == 200) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val root = JSONObject(body)
+                    val buf = CharArray(8192)
+                    val sb = StringBuilder()
+                    conn.inputStream.bufferedReader().use { r ->
+                        while (sb.length < 256 * 1024) {
+                            val n = r.read(buf)
+                            if (n <= 0) break
+                            sb.append(buf, 0, n)
+                        }
+                    }
+                    val root = JSONObject(sb.toString())
                     val cur = root.optJSONArray("current_condition")?.optJSONObject(0)
                     val tempC = cur?.optString("temp_C").orEmpty()
                     val desc = cur?.optJSONArray("weatherDesc")?.optJSONObject(0)?.optString("value").orEmpty()

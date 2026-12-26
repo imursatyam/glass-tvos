@@ -522,12 +522,193 @@ pub struct ProfileView {
 }
 
 pub fn hash_pin(salt: &str, pin: &str) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for b in salt.bytes().chain([b':']).chain(pin.trim().bytes()) {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
+    // Domain-separated, multi-round 64-bit keyed mixer (zero external crates).
+    let input = format!("{salt}:{}", pin.trim());
+    let mut state: u64 = 0xcbf2_9ce4_8422_2325 ^ 0x9e37_79b9_7f4a_7c15;
+    for b in input.bytes() {
+        state ^= b as u64;
+        state = state.wrapping_mul(0x0100_0000_01b3);
+        state = state.rotate_left(17) ^ 0xbf58_476d_1ce4_e5b9;
     }
-    hash
+    for round in 0u64..1024 {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15 ^ round);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        state = z ^ (z >> 31);
+    }
+    state
+}
+
+fn ct_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn generate_remote_token() -> String {
+    let mut buf = [0u8; 6];
+    let filled = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .is_ok();
+    if !filled {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(nanos);
+        h.write_u32(std::process::id());
+        let v = h.finish().to_le_bytes();
+        buf.copy_from_slice(&v[..6]);
+    }
+    let mut out = String::with_capacity(12);
+    for byte in buf {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn is_allowed_remote_cmd(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "up" | "down"
+            | "left"
+            | "right"
+            | "select"
+            | "back"
+            | "drawer"
+            | "menu"
+            | "home"
+            | "settings"
+            | "vol_up"
+            | "vol_down"
+            | "mute"
+            | "play_pause"
+            | "next"
+            | "prev"
+    )
+}
+
+fn is_allowed_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let host = rest.split(&['/', '?', '#'][..]).next().unwrap_or("");
+    !host.is_empty() && !trimmed.chars().any(|c| c.is_control())
+}
+
+fn is_private_or_loopback(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                mapped.is_loopback() || mapped.is_private() || mapped.is_link_local()
+            } else {
+                v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        }
+    }
+}
+
+fn is_valid_image_magic(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 {
+        return false;
+    }
+    // PNG
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return true;
+    }
+    // JPEG
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return true;
+    }
+    // WebP (RIFF....WEBP)
+    if &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return true;
+    }
+    false
+}
+
+fn is_valid_font_magic(bytes: &[u8]) -> bool {
+    if bytes.len() < 4 {
+        return false;
+    }
+    let sig = &bytes[0..4];
+    matches!(
+        sig,
+        [0x00, 0x01, 0x00, 0x00] | b"true" | b"typ1" | b"OTTO" | b"ttcf" | b"wOFF" | b"wOF2"
+    )
+}
+
+fn parse_path_and_query(target: &str) -> (&str, HashMap<String, String>) {
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (target, ""),
+    };
+    let mut params = HashMap::new();
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = pair.split_once('=') {
+            params.insert(url_decode(k), url_decode(v));
+        }
+    }
+    (path, params)
+}
+
+fn redact_config_for_sync(json: &str) -> String {
+    let Ok(mut cfg) = serde_json::from_str::<PersistentConfig>(json) else {
+        return "{}".to_string();
+    };
+    // Never leak Home Assistant webhook URLs / bearer paths over LAN P2P sync.
+    cfg.settings.home_assistant_webhook.clear();
+    serde_json::to_string(&cfg).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn atomic_write(dest: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = dest.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, dest)
+}
+
+fn write_http_response(
+    stream: &mut std::net::TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+    is_html: bool,
+) {
+    let csp = if is_html {
+        "Content-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'\r\n"
+    } else {
+        ""
+    };
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n{csp}Connection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body);
 }
 
 fn fuzzy_score(query: &str, target: &str) -> Option<i32> {
@@ -594,27 +775,27 @@ fn is_gaming_app(pkg: &str, label: &str) -> bool {
 }
 
 fn url_decode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+    let mut raw = Vec::with_capacity(input.len());
     let bytes = input.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
             if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
                 if let Ok(val) = u8::from_str_radix(hex, 16) {
-                    out.push(val as char);
+                    raw.push(val);
                     i += 3;
                     continue;
                 }
             }
         } else if bytes[i] == b'+' {
-            out.push(' ');
+            raw.push(b' ');
             i += 1;
             continue;
         }
-        out.push(bytes[i] as char);
+        raw.push(bytes[i]);
         i += 1;
     }
-    out
+    String::from_utf8_lossy(&raw).into_owned()
 }
 
 pub struct GlassTvEngine {
@@ -644,6 +825,8 @@ pub struct GlassTvEngine {
     upload_dir: Arc<Mutex<Option<String>>>,
     remote_stop: Option<Arc<AtomicBool>>,
     remote_port: u16,
+    remote_host_enabled: bool,
+    remote_token: Arc<Mutex<String>>,
 }
 
 impl Default for GlassTvEngine {
@@ -702,7 +885,25 @@ impl GlassTvEngine {
             upload_dir: Arc::new(Mutex::new(None)),
             remote_stop: None,
             remote_port: 8787,
+            remote_host_enabled: false,
+            remote_token: Arc::new(Mutex::new(generate_remote_token())),
         }
+    }
+
+    pub fn set_remote_host_enabled(&mut self, enabled: bool) {
+        self.remote_host_enabled = enabled;
+        if enabled && self.settings.qr_remote_enabled {
+            let _ = self.start_remote_server(self.remote_port);
+        } else if !enabled {
+            self.stop_remote_server();
+        }
+    }
+
+    pub fn remote_token(&self) -> String {
+        self.remote_token
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     pub fn set_upload_dir(&self, path: &str) {
@@ -717,7 +918,7 @@ impl GlassTvEngine {
 
     fn update_sync_snapshot(&self) {
         if let Ok(mut guard) = self.sync_snapshot.lock() {
-            *guard = self.export_config_json();
+            *guard = redact_config_for_sync(&self.export_config_json());
         }
     }
 
@@ -954,7 +1155,9 @@ impl GlassTvEngine {
                 s.qr_remote_enabled = !s.qr_remote_enabled;
                 let enabled = s.qr_remote_enabled;
                 if enabled {
-                    let _ = self.start_remote_server(self.remote_port);
+                    if self.remote_host_enabled {
+                        let _ = self.start_remote_server(self.remote_port);
+                    }
                 } else {
                     self.stop_remote_server();
                 }
@@ -1024,9 +1227,12 @@ impl GlassTvEngine {
     }
 
     pub fn set_home_assistant_webhook(&mut self, url: &str) {
-        self.settings.home_assistant_webhook = url.trim().to_string();
-        self.last_action = Some("ha_webhook_updated".to_string());
-        self.update_sync_snapshot();
+        let trimmed = url.trim();
+        if trimmed.is_empty() || is_allowed_http_url(trimmed) {
+            self.settings.home_assistant_webhook = trimmed.to_string();
+            self.last_action = Some("ha_webhook_updated".to_string());
+            self.update_sync_snapshot();
+        }
     }
 
     pub fn set_kids_curfew_hour(&mut self, hour: u8) {
@@ -1035,16 +1241,26 @@ impl GlassTvEngine {
     }
 
     pub fn add_widget(&mut self, id: &str, title: &str, value: &str, accent_hex: &str) {
-        let tid = id.trim();
-        let t = title.trim();
+        let tid: String = id.trim().chars().take(48).collect();
+        let t: String = title.trim().chars().take(48).collect();
         if tid.is_empty() || t.is_empty() {
             return;
         }
+        let val: String = value.trim().chars().take(64).collect();
+        let hex_raw = accent_hex.trim();
+        let hex = if hex_raw.starts_with('#')
+            && (hex_raw.len() == 7 || hex_raw.len() == 9)
+            && hex_raw[1..].bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            hex_raw.to_string()
+        } else {
+            "#38BDF8".to_string()
+        };
         let card = WidgetCard {
-            id: tid.to_string(),
-            title: t.to_string(),
-            value: value.trim().to_string(),
-            accent_hex: if accent_hex.trim().is_empty() { "#38BDF8".to_string() } else { accent_hex.trim().to_string() },
+            id: tid.clone(),
+            title: t,
+            value: val,
+            accent_hex: hex,
         };
         if let Some(existing) = self.widgets.iter_mut().find(|w| w.id == tid) {
             *existing = card;
@@ -1287,7 +1503,11 @@ impl GlassTvEngine {
     pub fn verify_pin(&self, pin: &str) -> bool {
         let active = &self.profiles[self.active_profile_idx];
         match active.pin_hash {
-            Some(expected) => hash_pin(&format!("glass-tvos:{}", active.id), pin) == expected,
+            Some(expected) => {
+                let candidate = format!("{:016x}", hash_pin(&format!("glass-tvos:{}", active.id), pin));
+                let target = format!("{expected:016x}");
+                ct_eq(&candidate, &target)
+            }
             None => true,
         }
     }
@@ -1360,31 +1580,58 @@ impl GlassTvEngine {
     }
 
     pub fn import_config_json(&mut self, json: &str) -> Result<(), String> {
+        if json.len() > 512 * 1024 {
+            return Err("config json exceeds 512 KiB limit".to_string());
+        }
         let cfg: PersistentConfig =
             serde_json::from_str(json).map_err(|e| format!("invalid config json: {e}"))?;
         if let Some(theme) = cfg.theme {
             self.theme = theme;
         }
         self.settings = cfg.settings;
-        self.columns = self.settings.drawer_columns.clamp(3, 6) as usize;
+        self.settings.drawer_columns = self.settings.drawer_columns.clamp(3, 6);
+        self.settings.dock_scale = self.settings.dock_scale.clamp(0.65, 1.25);
+        self.settings.drawer_card_scale = self.settings.drawer_card_scale.clamp(0.75, 1.25);
+        self.settings.glass_opacity = self.settings.glass_opacity.clamp(0.20, 0.85);
+        self.settings.corner_radius_scale = self.settings.corner_radius_scale.clamp(0.60, 1.40);
+        self.settings.night_dim_level = self.settings.night_dim_level.clamp(0.0, 0.75);
+        self.settings.kids_curfew_hour = self.settings.kids_curfew_hour.clamp(17, 23);
+        if !self.settings.home_assistant_webhook.trim().is_empty()
+            && !is_allowed_http_url(&self.settings.home_assistant_webhook)
+        {
+            self.settings.home_assistant_webhook.clear();
+        }
+        self.columns = self.settings.drawer_columns as usize;
         if let Some(pid) = cfg.active_profile_id {
             self.switch_profile(&pid);
         }
-        self.pinned_packages = cfg.pinned_packages.clone();
-        self.hidden_packages = cfg.hidden_packages.clone();
-        self.locked_packages = cfg.locked_packages.clone();
-        self.custom_labels = cfg.custom_labels.clone();
-        self.dock_order = cfg.dock_order.clone();
-        self.app_rules = cfg.app_rules;
-        self.widgets = cfg.widgets;
+        self.pinned_packages = cfg.pinned_packages.into_iter().take(200).collect();
+        self.hidden_packages = cfg.hidden_packages.into_iter().take(400).collect();
+        self.locked_packages = cfg.locked_packages.into_iter().take(400).collect();
+        self.custom_labels = cfg
+            .custom_labels
+            .into_iter()
+            .take(400)
+            .map(|(k, v)| (k, v.trim().chars().take(64).collect()))
+            .collect();
+        self.dock_order = cfg.dock_order.into_iter().take(20).collect();
+        self.app_rules = cfg.app_rules.into_iter().take(400).collect();
+        self.widgets = cfg.widgets.into_iter().take(6).collect();
         for app in &mut self.apps {
-            app.pinned = cfg.pinned_packages.contains(&app.package_name);
-            app.hidden = cfg.hidden_packages.contains(&app.package_name);
-            app.locked = cfg.locked_packages.contains(&app.package_name);
-            if let Some(label) = cfg.custom_labels.get(&app.package_name) {
+            app.pinned = self.pinned_packages.contains(&app.package_name);
+            app.hidden = self.hidden_packages.contains(&app.package_name);
+            app.locked = self.locked_packages.contains(&app.package_name);
+            if let Some(label) = self.custom_labels.get(&app.package_name) {
                 if !label.trim().is_empty() {
                     app.label = label.clone();
                 }
+            }
+        }
+        if self.remote_host_enabled {
+            if self.settings.qr_remote_enabled {
+                let _ = self.start_remote_server(self.remote_port);
+            } else {
+                self.stop_remote_server();
             }
         }
         self.update_sync_snapshot();
@@ -1398,6 +1645,7 @@ impl GlassTvEngine {
         self.update_sync_snapshot();
         let listener = TcpListener::bind(("0.0.0.0", port))
             .map_err(|e| format!("bind failed on port {port}: {e}"))?;
+        let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
         listener
             .set_nonblocking(true)
             .map_err(|e| format!("nonblocking failed: {e}"))?;
@@ -1407,124 +1655,303 @@ impl GlassTvEngine {
         let queue = self.pending_remote_commands.clone();
         let sync_data = self.sync_snapshot.clone();
         let upload_dir_arc = self.upload_dir.clone();
+        let token_arc = self.remote_token.clone();
+        let active_workers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         self.remote_stop = Some(stop);
-        self.remote_port = port;
+        self.remote_port = bound_port;
 
         thread::spawn(move || {
+            const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
+            const MAX_HEADER_BYTES: usize = 16 * 1024;
+            const MAX_WORKERS: usize = 8;
+
             while !stop_clone.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
-                        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(3)));
-                        let _ = stream.set_nodelay(true);
-                        let mut data = Vec::new();
-                        let mut chunk = [0u8; 4096];
-                        let mut header_end: Option<usize> = None;
-                        let mut expected_total: Option<usize> = None;
-                        loop {
-                            match stream.read(&mut chunk) {
-                                Ok(0) => break,
-                                Ok(n) => {
-                                    data.extend_from_slice(&chunk[..n]);
-                                    if header_end.is_none() {
-                                        if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
-                                            header_end = Some(pos + 4);
-                                            let hdr_str = String::from_utf8_lossy(&data[..pos]);
-                                            let cl = hdr_str
-                                                .lines()
-                                                .find_map(|l| {
-                                                    let lower = l.to_ascii_lowercase();
-                                                    lower.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())
-                                                })
-                                                .unwrap_or(0);
-                                            expected_total = Some(pos + 4 + cl.min(8 * 1024 * 1024));
+                    Ok((mut stream, peer_addr)) => {
+                        if !is_private_or_loopback(peer_addr.ip()) {
+                            write_http_response(
+                                &mut stream,
+                                "403 Forbidden",
+                                "text/plain; charset=utf-8",
+                                b"LAN access only",
+                                false,
+                            );
+                            continue;
+                        }
+                        if active_workers.load(Ordering::Relaxed) >= MAX_WORKERS {
+                            write_http_response(
+                                &mut stream,
+                                "503 Service Unavailable",
+                                "text/plain; charset=utf-8",
+                                b"Busy",
+                                false,
+                            );
+                            continue;
+                        }
+                        active_workers.fetch_add(1, Ordering::Relaxed);
+                        let workers_ref = active_workers.clone();
+                        let queue = queue.clone();
+                        let sync_data = sync_data.clone();
+                        let upload_dir_arc = upload_dir_arc.clone();
+                        let token_arc = token_arc.clone();
+
+                        thread::spawn(move || {
+                            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                            let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(3)));
+                            let _ = stream.set_nodelay(true);
+
+                            let mut data = Vec::new();
+                            let mut chunk = [0u8; 4096];
+                            let mut header_end: Option<usize> = None;
+                            let mut content_length: usize = 0;
+                            let mut too_large = false;
+                            loop {
+                                match stream.read(&mut chunk) {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        data.extend_from_slice(&chunk[..n]);
+                                        if header_end.is_none() {
+                                            if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                                                header_end = Some(pos + 4);
+                                                let hdr_str = String::from_utf8_lossy(&data[..pos]);
+                                                content_length = hdr_str
+                                                    .lines()
+                                                    .find_map(|l| {
+                                                        let (k, v) = l.split_once(':')?;
+                                                        if k.trim().eq_ignore_ascii_case("content-length") {
+                                                            v.trim().parse::<usize>().ok()
+                                                        } else {
+                                                            None
+                                                        }
+                                                    })
+                                                    .unwrap_or(0);
+                                                if content_length > MAX_UPLOAD_BYTES {
+                                                    too_large = true;
+                                                    break;
+                                                }
+                                            } else if data.len() > MAX_HEADER_BYTES {
+                                                too_large = true;
+                                                break;
+                                            }
+                                        }
+                                        if let Some(h_end) = header_end {
+                                            if data.len() >= h_end + content_length {
+                                                break;
+                                            }
                                         }
                                     }
-                                    if let Some(total) = expected_total {
-                                        if data.len() >= total {
-                                            break;
+                                    Err(_) => break,
+                                }
+                            }
+
+                            if too_large {
+                                write_http_response(
+                                    &mut stream,
+                                    "413 Payload Too Large",
+                                    "text/plain; charset=utf-8",
+                                    b"File exceeds 8 MB limit",
+                                    false,
+                                );
+                                workers_ref.fetch_sub(1, Ordering::Relaxed);
+                                return;
+                            }
+
+                            let h_end = header_end.unwrap_or(data.len());
+                            let hdr_str = String::from_utf8_lossy(&data[..h_end]);
+                            let mut lines = hdr_str.lines();
+                            let first_line = lines.next().unwrap_or("");
+                            let mut req_parts = first_line.split_whitespace();
+                            let method = req_parts.next().unwrap_or("GET");
+                            let target = req_parts.next().unwrap_or("/");
+                            let body_bytes = if h_end < data.len() {
+                                let avail = &data[h_end..];
+                                let want = if content_length > 0 { content_length.min(avail.len()) } else { avail.len() };
+                                &avail[..want]
+                            } else {
+                                &[]
+                            };
+
+                            let mut header_token: Option<String> = None;
+                            let mut origin_header: Option<String> = None;
+                            let mut host_header: Option<String> = None;
+                            for line in lines {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    let kt = k.trim();
+                                    let vt = v.trim();
+                                    if kt.eq_ignore_ascii_case("x-glass-token") {
+                                        header_token = Some(vt.to_string());
+                                    } else if kt.eq_ignore_ascii_case("origin") {
+                                        origin_header = Some(vt.to_string());
+                                    } else if kt.eq_ignore_ascii_case("host") {
+                                        host_header = Some(vt.to_string());
+                                    }
+                                }
+                            }
+
+                            let (path, params) = parse_path_and_query(target);
+
+                            // Serve the HTML shell freely (contains zero secrets; user/QR supplies token).
+                            if (path == "/" || path == "/index.html") && method == "GET" {
+                                write_http_response(
+                                    &mut stream,
+                                    "200 OK",
+                                    "text/html; charset=utf-8",
+                                    REMOTE_HTML.as_bytes(),
+                                    true,
+                                );
+                                workers_ref.fetch_sub(1, Ordering::Relaxed);
+                                return;
+                            }
+
+                            // CSRF defense: if browser sends Origin header, it must match Host.
+                            if let (Some(orig), Some(host)) = (&origin_header, &host_header) {
+                                let orig_host = orig
+                                    .strip_prefix("http://")
+                                    .or_else(|| orig.strip_prefix("https://"))
+                                    .unwrap_or(orig)
+                                    .split('/')
+                                    .next()
+                                    .unwrap_or("");
+                                if !orig_host.eq_ignore_ascii_case(host) {
+                                    write_http_response(
+                                        &mut stream,
+                                        "403 Forbidden",
+                                        "text/plain; charset=utf-8",
+                                        b"Cross-origin request blocked",
+                                        false,
+                                    );
+                                    workers_ref.fetch_sub(1, Ordering::Relaxed);
+                                    return;
+                                }
+                            }
+
+                            // Constant-time pairing token check on every control/upload/sync endpoint.
+                            let expected_token = token_arc.lock().map(|g| g.clone()).unwrap_or_default();
+                            let provided_token = header_token
+                                .as_deref()
+                                .or_else(|| params.get("token").map(|s| s.as_str()))
+                                .unwrap_or("");
+                            if expected_token.is_empty() || !ct_eq(provided_token.trim(), &expected_token) {
+                                write_http_response(
+                                    &mut stream,
+                                    "401 Unauthorized",
+                                    "text/plain; charset=utf-8",
+                                    b"Invalid or missing pairing code",
+                                    false,
+                                );
+                                workers_ref.fetch_sub(1, Ordering::Relaxed);
+                                return;
+                            }
+
+                            if let Some(cmd) = path.strip_prefix("/cmd/") {
+                                if !is_allowed_remote_cmd(cmd) {
+                                    write_http_response(
+                                        &mut stream,
+                                        "400 Bad Request",
+                                        "text/plain; charset=utf-8",
+                                        b"Unknown command",
+                                        false,
+                                    );
+                                } else {
+                                    if let Ok(mut q) = queue.lock() {
+                                        if q.len() < 64 {
+                                            q.push(cmd.to_string());
                                         }
-                                    } else if data.len() >= 16_384 {
-                                        break;
                                     }
+                                    write_http_response(&mut stream, "200 OK", "text/plain; charset=utf-8", b"ok", false);
                                 }
-                                Err(_) => break,
-                            }
-                        }
-
-                        let hdr_end = header_end.unwrap_or(data.len());
-                        let hdr_str = String::from_utf8_lossy(&data[..hdr_end]);
-                        let first_line = hdr_str.lines().next().unwrap_or("");
-                        let target = first_line.split_whitespace().nth(1).unwrap_or("/");
-                        let body_bytes = if hdr_end < data.len() { &data[hdr_end..] } else { &[] };
-
-                        if let Some(cmd) = target.strip_prefix("/cmd/") {
-                            if let Ok(mut q) = queue.lock() {
-                                q.push(cmd.to_string());
-                            }
-                            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nok");
-                        } else if let Some(rest) = target.strip_prefix("/open?url=") {
-                            let decoded = url_decode(rest);
-                            if let Ok(mut q) = queue.lock() {
-                                q.push(format!("open_url:{decoded}"));
-                            }
-                            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nsent");
-                        } else if let Some(rest) = target.strip_prefix("/type?text=") {
-                            let decoded = url_decode(rest);
-                            if let Ok(mut q) = queue.lock() {
-                                q.push(format!("type:{decoded}"));
-                            }
-                            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\ntyped");
-                        } else if target == "/upload/wallpaper" && !body_bytes.is_empty() {
-                            if let Ok(Some(dir)) = upload_dir_arc.lock().map(|g| g.clone()) {
-                                let dest = std::path::Path::new(&dir).join("custom_wallpaper.png");
-                                if std::fs::write(&dest, body_bytes).is_ok() {
+                            } else if path == "/open" {
+                                let url = params.get("url").map(|s| s.trim()).unwrap_or("");
+                                if !is_allowed_http_url(url) {
+                                    write_http_response(
+                                        &mut stream,
+                                        "400 Bad Request",
+                                        "text/plain; charset=utf-8",
+                                        b"Only http:// or https:// links allowed",
+                                        false,
+                                    );
+                                } else {
                                     if let Ok(mut q) = queue.lock() {
-                                        q.push("wallpaper_updated".to_string());
+                                        if q.len() < 64 {
+                                            q.push(format!("open_url:{url}"));
+                                        }
                                     }
-                                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nuploaded");
-                                    continue;
+                                    write_http_response(&mut stream, "200 OK", "text/plain; charset=utf-8", b"sent", false);
                                 }
-                            }
-                            let _ = stream.write_all(b"HTTP/1.1 500 Error\r\nConnection: close\r\n\r\nfailed");
-                        } else if target == "/upload/font" && !body_bytes.is_empty() {
-                            if let Ok(Some(dir)) = upload_dir_arc.lock().map(|g| g.clone()) {
-                                let dest = std::path::Path::new(&dir).join("custom_uploaded.ttf");
-                                if std::fs::write(&dest, body_bytes).is_ok() {
+                            } else if path == "/type" {
+                                let text: String = params
+                                    .get("text")
+                                    .map(|s| s.trim().chars().filter(|c| !c.is_control()).take(200).collect())
+                                    .unwrap_or_default();
+                                if text.is_empty() {
+                                    write_http_response(
+                                        &mut stream,
+                                        "400 Bad Request",
+                                        "text/plain; charset=utf-8",
+                                        b"Empty search text",
+                                        false,
+                                    );
+                                } else {
                                     if let Ok(mut q) = queue.lock() {
-                                        q.push("font_updated".to_string());
+                                        if q.len() < 64 {
+                                            q.push(format!("type:{text}"));
+                                        }
                                     }
-                                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nuploaded");
-                                    continue;
+                                    write_http_response(&mut stream, "200 OK", "text/plain; charset=utf-8", b"typed", false);
                                 }
+                            } else if path == "/upload/wallpaper" {
+                                if method != "POST" {
+                                    write_http_response(&mut stream, "405 Method Not Allowed", "text/plain; charset=utf-8", b"POST required", false);
+                                } else if body_bytes.is_empty() || !is_valid_image_magic(body_bytes) {
+                                    write_http_response(&mut stream, "415 Unsupported Media Type", "text/plain; charset=utf-8", b"Use PNG, JPG, or WebP image", false);
+                                } else if let Ok(Some(dir)) = upload_dir_arc.lock().map(|g| g.clone()) {
+                                    let dest = std::path::Path::new(&dir).join("custom_wallpaper.png");
+                                    if atomic_write(&dest, body_bytes).is_ok() {
+                                        if let Ok(mut q) = queue.lock() {
+                                            q.push("wallpaper_updated".to_string());
+                                        }
+                                        write_http_response(&mut stream, "200 OK", "text/plain; charset=utf-8", b"uploaded", false);
+                                    } else {
+                                        write_http_response(&mut stream, "500 Internal Server Error", "text/plain; charset=utf-8", b"Write failed", false);
+                                    }
+                                } else {
+                                    write_http_response(&mut stream, "500 Internal Server Error", "text/plain; charset=utf-8", b"Upload dir unavailable", false);
+                                }
+                            } else if path == "/upload/font" {
+                                if method != "POST" {
+                                    write_http_response(&mut stream, "405 Method Not Allowed", "text/plain; charset=utf-8", b"POST required", false);
+                                } else if body_bytes.is_empty() || !is_valid_font_magic(body_bytes) {
+                                    write_http_response(&mut stream, "415 Unsupported Media Type", "text/plain; charset=utf-8", b"Use valid TTF, OTF, or WOFF font", false);
+                                } else if let Ok(Some(dir)) = upload_dir_arc.lock().map(|g| g.clone()) {
+                                    let dest = std::path::Path::new(&dir).join("custom_uploaded.ttf");
+                                    if atomic_write(&dest, body_bytes).is_ok() {
+                                        if let Ok(mut q) = queue.lock() {
+                                            q.push("font_updated".to_string());
+                                        }
+                                        write_http_response(&mut stream, "200 OK", "text/plain; charset=utf-8", b"uploaded", false);
+                                    } else {
+                                        write_http_response(&mut stream, "500 Internal Server Error", "text/plain; charset=utf-8", b"Write failed", false);
+                                    }
+                                } else {
+                                    write_http_response(&mut stream, "500 Internal Server Error", "text/plain; charset=utf-8", b"Upload dir unavailable", false);
+                                }
+                            } else if path == "/sync/export" {
+                                let body = sync_data.lock().map(|g| g.clone()).unwrap_or_else(|_| "{}".into());
+                                write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", body.as_bytes(), false);
+                            } else {
+                                write_http_response(&mut stream, "404 Not Found", "text/plain; charset=utf-8", b"Not found", false);
                             }
-                            let _ = stream.write_all(b"HTTP/1.1 500 Error\r\nConnection: close\r\n\r\nfailed");
-                        } else if target == "/sync/export" {
-                            let body = sync_data.lock().map(|g| g.clone()).unwrap_or_else(|_| "{}".into());
-                            let resp = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                                body.len(),
-                                body
-                            );
-                            let _ = stream.write_all(resp.as_bytes());
-                        } else {
-                            let html = REMOTE_HTML;
-                            let resp = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                                html.len(),
-                                html
-                            );
-                            let _ = stream.write_all(resp.as_bytes());
-                        }
+                            workers_ref.fetch_sub(1, Ordering::Relaxed);
+                        });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(std::time::Duration::from_millis(80));
+                        thread::sleep(std::time::Duration::from_millis(60));
                     }
                     Err(_) => break,
                 }
             }
         });
-        Ok(port)
+        Ok(bound_port)
     }
 
     pub fn stop_remote_server(&mut self) {
@@ -1669,48 +2096,98 @@ impl Drop for GlassTvEngine {
 }
 
 const REMOTE_HTML: &str = r#"<!doctype html>
-<html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <title>Glass TvOs Remote</title>
 <style>
-body{margin:0;background:#070a14;color:#f8fafc;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:14px;padding:20px;box-sizing:border-box}
-h1{font-size:18px;letter-spacing:.18em;color:#38bdf8;margin:0}
-.grid{display:grid;grid-template-columns:repeat(3,82px);gap:10px}
-button{background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:16px;padding:15px;font-size:14px;font-weight:600}
-button:active{background:#38bdf8;color:#070a14}
-.row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
-input{background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:12px;padding:10px 12px;width:220px}
+:root{color-scheme:dark;--bg:#0b0d11;--card:rgba(24,26,32,.86);--line:rgba(255,255,255,.16);--accent:#38bdf8;--muted:#94a3b8;--ok:#34d399;--err:#f87171}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;min-height:100vh;background:radial-gradient(circle at 20% 0%,#162436 0%,var(--bg) 52%);color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;padding:18px}
+.shell{width:100%;max-width:390px;background:var(--card);border:1px solid var(--line);border-radius:28px;padding:20px;box-shadow:0 24px 60px rgba(0,0,0,.48);backdrop-filter:blur(22px);display:flex;flex-direction:column;gap:14px}
+.top{display:flex;align-items:center;justify-content:space-between}
+h1{font-size:15px;letter-spacing:.22em;margin:0;font-weight:700}
+.badge{font-size:11px;padding:4px 9px;border-radius:999px;background:rgba(56,189,248,.16);color:var(--accent);border:1px solid rgba(56,189,248,.3)}
+.dpad{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:6px 14px}
+button{background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:16px;padding:13px 10px;font-size:14px;font-weight:600;cursor:pointer;transition:transform .08s,background .12s}
+button:active{transform:scale(.96);background:var(--accent);color:#060a10}
+button.ok{background:rgba(255,255,255,.18);border-color:rgba(255,255,255,.32);font-weight:700}
+.row{display:flex;gap:8px}
+.row button{flex:1;padding:11px 6px;font-size:12.5px}
+.pair{display:flex;gap:8px;align-items:center}
+input[type=text],input[type=url],input[type=password]{flex:1;min-width:0;background:rgba(255,255,255,.07);color:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:13px;outline:none}
+input:focus{border-color:var(--accent)}
+.uploads{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.uBtn{display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.06);border:1px dashed rgba(255,255,255,.22);border-radius:14px;padding:10px 8px;font-size:12px;color:#cbd5e1;cursor:pointer;text-align:center}
+.uBtn input{display:none}
+#st{min-height:18px;font-size:12px;text-align:center;color:var(--ok)}
+#st.err{color:var(--err)}
+.hide{display:none!important}
 </style></head><body>
-<h1>GLASS TVOS</h1>
-<div class="grid">
-  <div></div><button onclick="c('up')">▲</button><div></div>
-  <button onclick="c('left')">◀</button><button onclick="c('select')">OK</button><button onclick="c('right')">▶</button>
-  <div></div><button onclick="c('down')">▼</button><div></div>
+<div class="shell">
+  <div class="top"><h1>GLASS TVOS</h1><span id="bdg" class="badge">Paired</span></div>
+  <div id="pairBox" class="pair hide">
+    <input id="tokIn" type="password" placeholder="Pairing code from TV QR screen">
+    <button onclick="saveTok()" style="flex:0 0 auto;padding:10px 14px">Pair</button>
+  </div>
+  <div class="dpad">
+    <div></div><button onclick="c('up')" aria-label="Up">▲</button><div></div>
+    <button onclick="c('left')" aria-label="Left">◀</button><button class="ok" onclick="c('select')">OK</button><button onclick="c('right')" aria-label="Right">▶</button>
+    <div></div><button onclick="c('down')" aria-label="Down">▼</button><div></div>
+  </div>
+  <div class="row">
+    <button onclick="c('back')">Back</button>
+    <button onclick="c('home')">Home</button>
+    <button onclick="c('drawer')">Apps</button>
+    <button onclick="c('menu')">CC</button>
+  </div>
+  <div class="row">
+    <button onclick="c('prev')">⏮</button>
+    <button onclick="c('play_pause')">⏯</button>
+    <button onclick="c('next')">⏭</button>
+    <button onclick="c('settings')">⚙</button>
+  </div>
+  <div class="row">
+    <button onclick="c('vol_down')">Vol −</button>
+    <button onclick="c('mute')">Mute</button>
+    <button onclick="c('vol_up')">Vol +</button>
+  </div>
+  <div class="pair">
+    <input id="u" type="url" placeholder="https:// link to open on TV" onkeydown="if(event.key==='Enter')openUrl()">
+    <button onclick="openUrl()" style="flex:0 0 auto;padding:10px 14px">Open</button>
+  </div>
+  <div class="pair">
+    <input id="t" type="text" placeholder="Search apps or titles" onkeydown="if(event.key==='Enter')sendText()">
+    <button onclick="sendText()" style="flex:0 0 auto;padding:10px 14px">Go</button>
+  </div>
+  <div class="uploads">
+    <label class="uBtn">Wallpaper<input type="file" accept="image/png,image/jpeg,image/webp" onchange="up('/upload/wallpaper',this.files[0])"></label>
+    <label class="uBtn">Custom Font<input type="file" accept=".ttf,.otf,.woff,.woff2" onchange="up('/upload/font',this.files[0])"></label>
+  </div>
+  <div id="st"></div>
 </div>
-<div class="row">
-  <button onclick="c('back')">Back</button>
-  <button onclick="c('drawer')">Apps</button>
-  <button onclick="c('menu')">Menu</button>
-</div>
-<div class="row">
-  <input id="u" placeholder="Send link URL to TV">
-  <button onclick="openUrl()">Open</button>
-</div>
-<div class="row">
-  <input id="t" placeholder="Send search text">
-  <button onclick="sendText()">Search</button>
-</div>
-<div class="row">
-  <label style="font-size:12px;color:#94a3b8">Wallpaper <input type="file" accept="image/*" onchange="up('/upload/wallpaper',this.files[0])"></label>
-</div>
-<div class="row">
-  <label style="font-size:12px;color:#94a3b8">Custom Font (.ttf) <input type="file" accept=".ttf,.otf" onchange="up('/upload/font',this.files[0])"></label>
-</div>
-<div id="st" style="font-size:12px;color:#34d399"></div>
 <script>
-function c(k){fetch('/cmd/'+k).catch(()=>{})}
-function openUrl(){const v=document.getElementById('u').value.trim();if(v)fetch('/open?url='+encodeURIComponent(v))}
-function sendText(){const v=document.getElementById('t').value.trim();if(v)fetch('/type?text='+encodeURIComponent(v))}
-async function up(ep,f){if(!f)return;document.getElementById('st').textContent='Uploading...';const r=await fetch(ep,{method:'POST',body:f});document.getElementById('st').textContent=r.ok?'Updated on TV!':'Upload failed';}
+const qs=new URLSearchParams(location.search);
+let tok=qs.get('token')||sessionStorage.getItem('gt_tok')||'';
+if(qs.get('token')){sessionStorage.setItem('gt_tok',tok);history.replaceState({},'',location.pathname);}
+const st=document.getElementById('st'),bdg=document.getElementById('bdg'),pairBox=document.getElementById('pairBox');
+function show(msg,isErr){st.textContent=msg;st.className=isErr?'err':'';}
+function syncBadge(){bdg.textContent=tok?'Paired':'Unpaired';pairBox.className=tok?'pair hide':'pair';}
+function saveTok(){tok=document.getElementById('tokIn').value.trim();if(tok){sessionStorage.setItem('gt_tok',tok);syncBadge();show('Paired — tap any button');}}
+syncBadge();
+async function req(url,opts={}){
+  if(!tok){syncBadge();show('Enter pairing code from TV',true);return null;}
+  opts.headers=Object.assign({},opts.headers||{},{'X-Glass-Token':tok});
+  try{
+    const r=await fetch(url,opts);
+    const txt=await r.text();
+    if(r.status===401){tok='';sessionStorage.removeItem('gt_tok');syncBadge();show('Invalid pairing code — rescan QR',true);return null;}
+    if(!r.ok){show(txt||'Request failed',true);return null;}
+    return txt;
+  }catch(_){show('TV unreachable on Wi-Fi',true);return null;}
+}
+async function c(k){const ok=await req('/cmd/'+k);if(ok!==null)show('Sent: '+k);}
+async function openUrl(){const v=document.getElementById('u').value.trim();if(!v)return;const ok=await req('/open?url='+encodeURIComponent(v));if(ok!==null){show('Opened link on TV');document.getElementById('u').value='';}}
+async function sendText(){const v=document.getElementById('t').value.trim();if(!v)return;const ok=await req('/type?text='+encodeURIComponent(v));if(ok!==null){show('Sent search to TV');document.getElementById('t').value='';}}
+async function up(ep,f){if(!f)return;if(f.size>8*1024*1024){show('Max file size is 8 MB',true);return;}show('Uploading '+f.name+'…');const ok=await req(ep,{method:'POST',body:f});if(ok!==null)show('Updated on TV!');}
 </script>
 </body></html>"#;
 
@@ -2326,6 +2803,30 @@ mod android_jni {
             );
         }
     }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetRemoteHostEnabled(
+        _env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        enabled: jboolean,
+    ) {
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.set_remote_host_enabled(enabled == JNI_TRUE);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeGetRemoteToken(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+    ) -> jstring {
+        let out = unsafe { engine_ref(handle) }
+            .map(|e| e.remote_token())
+            .unwrap_or_default();
+        string_to_jstr(&mut env, out)
+    }
 }
 
 #[cfg(test)]
@@ -2425,6 +2926,117 @@ mod tests {
     #[test]
     fn url_decode_works() {
         assert_eq!(url_decode("https%3A%2F%2Fexample.com%2Fa+b"), "https://example.com/a b");
+        // Multi-byte UTF-8 (Hindi) must decode cleanly without mojibake
+        assert_eq!(url_decode("%E0%A4%90%E0%A4%AA%E0%A5%8D%E0%A4%B8"), "ऐप्स");
+    }
+
+    #[test]
+    fn security_validators_and_sync_redaction() {
+        assert!(is_allowed_http_url("https://example.com/video"));
+        assert!(is_allowed_http_url("http://192.168.1.5:8123/api/webhook/abc"));
+        assert!(!is_allowed_http_url("javascript:alert(1)"));
+        assert!(!is_allowed_http_url("file:///etc/passwd"));
+        assert!(!is_allowed_http_url("intent://scan/#Intent;end"));
+        assert!(!is_allowed_http_url("https://"));
+
+        assert!(is_allowed_remote_cmd("up"));
+        assert!(is_allowed_remote_cmd("vol_up"));
+        assert!(is_allowed_remote_cmd("play_pause"));
+        assert!(!is_allowed_remote_cmd("rm -rf /"));
+        assert!(!is_allowed_remote_cmd("open_url:javascript:alert(1)"));
+
+        assert!(is_valid_image_magic(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0]));
+        assert!(is_valid_image_magic(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(!is_valid_image_magic(b"<html>fake image</html>"));
+
+        assert!(is_valid_font_magic(&[0x00, 0x01, 0x00, 0x00, 0, 0]));
+        assert!(is_valid_font_magic(b"OTTO\x00\x01"));
+        assert!(!is_valid_font_magic(b"MZ\x90\x00\x03\x00"));
+
+        assert!(ct_eq("abcdef123456", "abcdef123456"));
+        assert!(!ct_eq("abcdef123456", "abcdef123457"));
+        assert!(!ct_eq("short", "longer"));
+
+        let mut engine = GlassTvEngine::new();
+        engine.set_home_assistant_webhook("https://ha.local/api/webhook/secret-token-123");
+        let redacted = redact_config_for_sync(&engine.export_config_json());
+        assert!(!redacted.contains("secret-token-123"));
+
+        // Bad webhook schemes are rejected
+        engine.set_home_assistant_webhook("file:///data/data/secret");
+        assert_eq!(engine.snapshot().settings.home_assistant_webhook, "https://ha.local/api/webhook/secret-token-123");
+
+        // Oversized config import is rejected
+        let huge = "a".repeat(600 * 1024);
+        assert!(engine.import_config_json(&huge).is_err());
+
+        // Pin verification uses multi-round hash + ct_eq
+        assert!(engine.switch_profile("kids"));
+        assert!(engine.verify_pin("0000"));
+        assert!(!engine.verify_pin("9999"));
+    }
+
+    #[test]
+    fn remote_http_server_enforces_token_csrf_and_commands() {
+        let mut engine = GlassTvEngine::new();
+        let port = engine.start_remote_server(0).expect("bind ephemeral port");
+        let tok = engine.remote_token();
+        assert_eq!(tok.len(), 12);
+
+        let send = |req: &str| -> String {
+            let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+            s.set_read_timeout(Some(std::time::Duration::from_secs(2))).ok();
+            s.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            s.read_to_string(&mut resp).unwrap();
+            resp
+        };
+
+        // 1. HTML shell served with CSP and no leaked token
+        let html = send("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(html.starts_with("HTTP/1.1 200 OK"));
+        assert!(html.contains("Content-Security-Policy:"));
+        assert!(html.contains("X-Content-Type-Options: nosniff"));
+        assert!(!html.contains(&tok));
+
+        // 2. Unauthenticated command blocked with 401
+        let unauth = send("GET /cmd/up HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(unauth.starts_with("HTTP/1.1 401 Unauthorized"));
+        assert!(engine.poll_remote_command().is_none());
+
+        // 3. Cross-origin CSRF blocked with 403 even with valid token
+        let csrf = send(&format!(
+            "GET /cmd/up HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nX-Glass-Token: {tok}\r\n\r\n"
+        ));
+        assert!(csrf.starts_with("HTTP/1.1 403 Forbidden"));
+
+        // 4. Valid token + allowed command succeeds
+        let ok = send(&format!(
+            "GET /cmd/vol_up HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Glass-Token: {tok}\r\n\r\n"
+        ));
+        assert!(ok.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(engine.poll_remote_command().as_deref(), Some("vol_up"));
+
+        // 5. Invalid URL scheme rejected with 400
+        let bad_url = send(&format!(
+            "GET /open?url=javascript%3Aalert(1) HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Glass-Token: {tok}\r\n\r\n"
+        ));
+        assert!(bad_url.starts_with("HTTP/1.1 400 Bad Request"));
+
+        // 6. Fake image upload rejected with 415
+        let bad_img = send(&format!(
+            "POST /upload/wallpaper HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Glass-Token: {tok}\r\nContent-Length: 16\r\n\r\nnot-a-real-image"
+        ));
+        assert!(bad_img.starts_with("HTTP/1.1 415 Unsupported Media Type"));
+
+        // 7. UTF-8 search query decodes accurately
+        let search_ok = send(&format!(
+            "GET /type?text=%E0%A4%90%E0%A4%AA%E0%A5%8D%E0%A4%B8&token={tok} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        ));
+        assert!(search_ok.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(engine.poll_remote_command().as_deref(), Some("type:ऐप्स"));
+
+        engine.stop_remote_server();
     }
 
     #[test]

@@ -52,4 +52,6 @@ object NativeBridge {
     external fun nativeAddWidget(handle: Long, id: String, title: String, value: String, accentHex: String)
     external fun nativeRemoveWidget(handle: Long, id: String)
     external fun nativeSetAppRule(handle: Long, pkg: String, autoNight: Boolean, warnNoVpn: Boolean, dailyLimitMinutes: Int)
+    external fun nativeSetRemoteHostEnabled(handle: Long, enabled: Boolean)
+    external fun nativeGetRemoteToken(handle: Long): String
 }

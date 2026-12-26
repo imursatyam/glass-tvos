@@ -16,6 +16,7 @@ class UsbMountReceiver : BroadcastReceiver() {
                     Toast.LENGTH_LONG
                 ).show()
                 context.sendBroadcast(Intent("dev.glasstvos.launcher.USB_EVENT").apply {
+                    setPackage(context.packageName)
                     putExtra("path", path)
                 })
             }

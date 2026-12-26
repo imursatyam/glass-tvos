@@ -693,7 +693,7 @@ class SettingsActivity : Activity() {
                     addToggleRow(group, R.drawable.ic_bell, "#6366F1", "Notifications in Control Center", "Capture non-media TV alerts into Alerts inbox", "notifications_in_cc", settings)
                     addToggleRow(group, R.drawable.ic_gamepad, "#8B5CF6", "Retro & Cloud Gaming Hub", "Group emulators, RetroArch, Moonlight & Steam Link", "gaming_hub_enabled", settings)
                     addToggleRow(group, R.drawable.ic_usb, "#F59E0B", "USB / Storage Auto-Prompt", "Show glass toast pill when USB drives attach", "usb_prompt_enabled", settings)
-                    addToggleRow(group, R.drawable.ic_qr, "#0EA5E9", "Phone Companion Web Remote", "Host local Wi-Fi touchpad, upload & search server (:8787)", "qr_remote_enabled", settings)
+                    addToggleRow(group, R.drawable.ic_qr, "#0EA5E9", "Phone Companion Web Remote", "Token-paired Wi-Fi D-pad, media, search & upload server (:8787)", "qr_remote_enabled", settings)
                     val webhook = settings.optString("home_assistant_webhook", "")
                     addActionRow(
                         group, R.drawable.ic_sparkles, "#38BDF8",
@@ -1362,21 +1362,33 @@ class SettingsActivity : Activity() {
                     setRequestProperty("User-Agent", "GlassTvOs/$currentVer")
                 }
                 if (conn.responseCode == 200) {
-                    val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    val buf = CharArray(8192)
+                    val sb = StringBuilder()
+                    conn.inputStream.bufferedReader().use { r ->
+                        while (sb.length < 256 * 1024) {
+                            val n = r.read(buf)
+                            if (n <= 0) break
+                            sb.append(buf, 0, n)
+                        }
+                    }
+                    val obj = JSONObject(sb.toString())
                     val tag = obj.optString("tag_name", "v$currentVer").removePrefix("v")
-                    val htmlUrl = obj.optString("html_url", "https://github.com/imursatyam/glass-tvos/releases/latest")
-                    val apkUrl = obj.optJSONArray("assets")?.let { arr ->
+                    val allowedPrefix = "https://github.com/imursatyam/glass-tvos/releases/"
+                    val rawHtmlUrl = obj.optString("html_url", "${allowedPrefix}latest")
+                    val safeHtmlUrl = if (rawHtmlUrl.startsWith(allowedPrefix)) rawHtmlUrl else "${allowedPrefix}latest"
+                    val safeApkUrl = obj.optJSONArray("assets")?.let { arr ->
                         (0 until arr.length())
                             .mapNotNull { arr.optJSONObject(it) }
                             .firstOrNull { it.optString("name").endsWith(".apk") }
                             ?.optString("browser_download_url")
+                            ?.takeIf { it.startsWith(allowedPrefix) }
                     }
                     val newer = isNewerSemver(tag, currentVer)
                     runOnUiThread {
                         if (newer) {
                             Toast.makeText(this, "Update v$tag available! Opening release…", Toast.LENGTH_LONG).show()
                             try {
-                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl ?: htmlUrl)).apply {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeApkUrl ?: safeHtmlUrl)).apply {
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 })
                             } catch (_: Exception) {}

@@ -12,6 +12,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.media.tv.TvContract
 import android.media.tv.TvInputInfo
 import android.media.tv.TvInputManager
@@ -175,6 +176,8 @@ class MainActivity : AppCompatActivity() {
     private val configFile: File by lazy { File(filesDir, "glass_tvos_config.json") }
     private val appsCacheFile: File by lazy { File(filesDir, "installed_apps.json") }
     private var backPressDownAt: Long = 0L
+    private var pinFailedAttempts: Int = 0
+    private var pinLockedUntilMs: Long = 0L
 
     private val accentPalette = listOf(
         "#38BDF8", "#818CF8", "#2DD4BF", "#34D399", "#F472B6", "#FB923C", "#60A5FA"
@@ -234,11 +237,16 @@ class MainActivity : AppCompatActivity() {
             if (!isResumedFlag || nativeHandle == 0L) return
             val remoteOn = (currentState.optJSONObject("settings") ?: JSONObject()).optBoolean("qr_remote_enabled", false)
             if (remoteOn) {
-                val cmd = NativeBridge.nativePollRemoteCommand(nativeHandle)
-                if (cmd.isNotEmpty()) handleRemoteCommand(cmd)
-                uiHandler.postDelayed(this, 250L)
+                var drained = 0
+                while (drained < 8) {
+                    val cmd = NativeBridge.nativePollRemoteCommand(nativeHandle)
+                    if (cmd.isEmpty()) break
+                    handleRemoteCommand(cmd)
+                    drained++
+                }
+                uiHandler.postDelayed(this, 180L)
             } else {
-                uiHandler.postDelayed(this, 1500L)
+                uiHandler.postDelayed(this, 1200L)
             }
         }
     }
@@ -253,6 +261,7 @@ class MainActivity : AppCompatActivity() {
         if (NativeBridge.isLoaded) {
             nativeHandle = NativeBridge.nativeCreate()
             NativeBridge.nativeSetUploadDir(nativeHandle, filesDir.absolutePath)
+            NativeBridge.nativeSetRemoteHostEnabled(nativeHandle, true)
         } else {
             android.util.Log.e("GlassTvOs", "FATAL: libglass_tvos_core.so failed to load for this CPU ABI (${Build.SUPPORTED_ABIS.joinToString()})")
             Toast.makeText(this, "Native engine missing for ${Build.SUPPORTED_ABIS.firstOrNull() ?: "CPU"}", Toast.LENGTH_LONG).show()
@@ -1291,17 +1300,23 @@ class MainActivity : AppCompatActivity() {
         val urlStr = (currentState.optJSONObject("settings") ?: JSONObject())
             .optString("home_assistant_webhook", "").trim()
         if (urlStr.isEmpty()) return
+        val parsedUri = try { Uri.parse(urlStr) } catch (_: Exception) { return }
+        val scheme = parsedUri.scheme?.lowercase()
+        if ((scheme != "http" && scheme != "https") || parsedUri.host.isNullOrBlank()) return
+        val safeScene = scene.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.ifEmpty { "movie_night" }
         thread(isDaemon = true) {
             var conn: java.net.HttpURLConnection? = null
             try {
                 conn = (URL(urlStr).openConnection() as java.net.HttpURLConnection).apply {
                     requestMethod = "POST"
+                    instanceFollowRedirects = false
                     connectTimeout = 4000
                     readTimeout = 4000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json")
                 }
-                conn.outputStream.use { it.write("{\"scene\":\"$scene\",\"source\":\"glass-tvos\"}".toByteArray()) }
+                val payload = JSONObject().put("scene", safeScene).put("source", "glass-tvos").toString()
+                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
                 val code = conn.responseCode
                 runOnUiThread {
                     if (code in 200..299) Toast.makeText(this, "Smart Home scene triggered", Toast.LENGTH_SHORT).show()
@@ -2535,8 +2550,10 @@ class MainActivity : AppCompatActivity() {
             NativeBridge.nativeToggleSetting(nativeHandle, "qr_remote_enabled")
             saveConfigToDisk(); refreshStateFromRust()
         }
-        val url = "http://${getLocalIp()}:8787"
-        val qrBmp = QrCodeUtil.generate(url, 320)
+        val token = if (nativeHandle != 0L) NativeBridge.nativeGetRemoteToken(nativeHandle) else ""
+        val baseUrl = "http://${getLocalIp()}:8787"
+        val pairedUrl = if (token.isNotEmpty()) "$baseUrl/?token=$token" else baseUrl
+        val qrBmp = QrCodeUtil.generate(pairedUrl, 320)
         showGlassModal("QR Phone Web Remote", { inner ->
             inner.gravity = Gravity.CENTER_HORIZONTAL
             if (qrBmp != null) {
@@ -2548,11 +2565,18 @@ class MainActivity : AppCompatActivity() {
                 inner.addView(frame, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = u(12) })
             }
             inner.addView(TextView(this).apply {
-                text = url; textSize = sp(14f); typeface = uiFontBold; setTextColor(accentColor())
+                text = baseUrl; textSize = sp(14f); typeface = uiFontBold; setTextColor(accentColor())
                 gravity = Gravity.CENTER
             })
+            if (token.isNotEmpty()) {
+                inner.addView(TextView(this).apply {
+                    text = "Pairing Code: $token"
+                    textSize = sp(12f); typeface = uiFontBold; setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER; setPadding(0, u(4), 0, 0)
+                })
+            }
             inner.addView(TextView(this).apply {
-                text = "Scan on phone Wi-Fi for D-pad, Send URL, Search & Wallpaper/Font Upload"
+                text = "Scan on home Wi-Fi for D-pad, media, volume, search & wallpaper/font upload"
                 textSize = sp(11f); setTextColor(Color.parseColor("#94A3B8")); gravity = Gravity.CENTER
                 setPadding(0, u(6), 0, u(14))
             })
@@ -2577,6 +2601,31 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun sanitizeExternalIntentUri(rawUri: String): Intent? {
+        if (rawUri.isBlank()) return null
+        return try {
+            val parsed = Intent.parseUri(rawUri, Intent.URI_INTENT_SCHEME)
+            // Block intent-redirection / component hijacking & URI permission grants from untrusted rows.
+            parsed.component = null
+            parsed.selector = null
+            parsed.flags = parsed.flags and (
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                ).inv()
+            val targetPkg = parsed.`package`
+            if (targetPkg != null && targetPkg == packageName) return null
+            val scheme = parsed.data?.scheme?.lowercase()
+            if (scheme != null && scheme in setOf("file", "content", "javascript")) return null
+            parsed.addCategory(Intent.CATEGORY_BROWSABLE)
+            parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            parsed
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun renderWatchNextModal(items: List<WatchNextItem>) {
         showGlassModal("Continue Watching", { inner ->
             if (items.isEmpty()) {
@@ -2594,11 +2643,59 @@ class MainActivity : AppCompatActivity() {
                     val sub = meta.joinToString("  •  ").ifBlank { null }
                     inner.addView(modalRow(item.title, R.drawable.ic_play, sub) {
                         hideModal()
-                        if (item.intentUri.isNotBlank()) try { startActivity(Intent.parseUri(item.intentUri, Intent.URI_INTENT_SCHEME)) } catch (_: Exception) {}
+                        val safeIntent = sanitizeExternalIntentUri(item.intentUri)
+                        if (safeIntent != null) {
+                            try { startActivity(safeIntent) } catch (_: Exception) {}
+                        }
                     })
                 }
             }
         })
+    }
+
+    private fun readBoundedHttp(urlStr: String, maxBytes: Int, timeoutMs: Int = 4500, authToken: String? = null): String? {
+        var conn: java.net.HttpURLConnection? = null
+        return try {
+            val u = URL(urlStr)
+            val proto = u.protocol.lowercase()
+            if (proto != "http" && proto != "https") return null
+            conn = (u.openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                instanceFollowRedirects = false
+                if (!authToken.isNullOrBlank()) setRequestProperty("X-Glass-Token", authToken.trim())
+            }
+            if (conn.responseCode !in 200..299) return null
+            val buf = CharArray(8192)
+            val sb = StringBuilder()
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { r ->
+                while (sb.length < maxBytes) {
+                    val n = r.read(buf)
+                    if (n <= 0) break
+                    sb.append(buf, 0, n)
+                }
+            }
+            sb.toString()
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun isPrivateLanIpv4(raw: String): Boolean {
+        val parts = raw.trim().split('.')
+        if (parts.size != 4) return false
+        val oct = parts.map { it.toIntOrNull() ?: return false }
+        if (oct.any { it !in 0..255 }) return false
+        return when {
+            oct[0] == 127 -> true
+            oct[0] == 10 -> true
+            oct[0] == 192 && oct[1] == 168 -> true
+            oct[0] == 172 && oct[1] in 16..31 -> true
+            oct[0] == 169 && oct[1] == 254 -> true
+            else -> false
+        }
     }
 
     private fun showGamingHubModal() {
@@ -2630,8 +2727,13 @@ class MainActivity : AppCompatActivity() {
             inner.addView(modalRow("Load Playlist", R.drawable.ic_tv) {
                 val raw = input.text.toString().trim()
                 if (raw.isEmpty()) return@modalRow
-                thread {
-                    val m3u = try { if (raw.startsWith("http")) URL(raw).readText() else raw } catch (_: Exception) { "" }
+                thread(isDaemon = true) {
+                    val lower = raw.lowercase()
+                    val m3u = when {
+                        lower.startsWith("http://") || lower.startsWith("https://") ->
+                            readBoundedHttp(raw, maxBytes = 2 * 1024 * 1024, timeoutMs = 5000).orEmpty()
+                        else -> raw.take(512 * 1024)
+                    }
                     val json = if (nativeHandle != 0L && m3u.isNotBlank()) NativeBridge.nativeParseM3uJson(nativeHandle, m3u) else "[]"
                     runOnUiThread {
                         val chans = try { JSONArray(json) } catch (_: Exception) { JSONArray() }
@@ -2641,8 +2743,15 @@ class MainActivity : AppCompatActivity() {
                                 val ch = chans.getJSONObject(i)
                                 chList.addView(modalRow(ch.optString("name"), R.drawable.ic_play, ch.optString("group")) {
                                     hideModal()
+                                    val streamUrl = ch.optString("url").trim()
+                                    val parsed = try { Uri.parse(streamUrl) } catch (_: Exception) { null }
+                                    val scheme = parsed?.scheme?.lowercase()
+                                    if (parsed == null || scheme !in setOf("http", "https", "rtsp", "rtmp")) {
+                                        Toast.makeText(this, "Blocked unsupported stream URL", Toast.LENGTH_SHORT).show()
+                                        return@modalRow
+                                    }
                                     try {
-                                        startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.parse(ch.optString("url")), "video/*") })
+                                        startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(parsed, "video/*") })
                                     } catch (_: Exception) {
                                         Toast.makeText(this, "Install VLC or a video player to play stream", Toast.LENGTH_LONG).show()
                                     }
@@ -2656,28 +2765,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showP2pSyncModal() {
-        val input = glassInput("Other TV IP (e.g. 192.168.1.50)")
+        val ipInput = glassInput("Other TV LAN IP (e.g. 192.168.1.50)")
+        val tokInput = glassInput("Pairing code from other TV QR screen").apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = u(8) }
+        }
         showGlassModal("Local P2P Sync", { inner ->
-            inner.addView(input)
+            inner.addView(ipInput)
+            inner.addView(tokInput)
             inner.addView(modalRow("Pull Layout & Settings", R.drawable.ic_sync) {
-                val ip = input.text.toString().trim()
-                if (ip.isEmpty()) return@modalRow
-                thread {
-                    try {
-                        val json = URL("http://$ip:8787/sync/export").readText()
-                        runOnUiThread {
-                            if (nativeHandle != 0L && NativeBridge.nativeImportConfigJson(nativeHandle, json)) {
-                                saveConfigToDisk(); refreshStateFromRust(); renderDock(); renderDrawerGrid()
-                                hideModal()
-                                Toast.makeText(this, "Synced from $ip", Toast.LENGTH_LONG).show()
-                            }
+                val ip = ipInput.text.toString().trim()
+                val tok = tokInput.text.toString().trim()
+                if (!isPrivateLanIpv4(ip)) {
+                    Toast.makeText(this, "Enter a valid local LAN IPv4 address", Toast.LENGTH_SHORT).show()
+                    return@modalRow
+                }
+                if (tok.isEmpty()) {
+                    Toast.makeText(this, "Enter the pairing code shown on the other TV", Toast.LENGTH_SHORT).show()
+                    return@modalRow
+                }
+                thread(isDaemon = true) {
+                    val json = readBoundedHttp("http://$ip:8787/sync/export", maxBytes = 512 * 1024, timeoutMs = 4000, authToken = tok)
+                    runOnUiThread {
+                        if (json != null && nativeHandle != 0L && NativeBridge.nativeImportConfigJson(nativeHandle, json)) {
+                            saveConfigToDisk(); refreshStateFromRust(); renderDock(); renderDrawerGrid()
+                            hideModal()
+                            Toast.makeText(this, "Synced from $ip", Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(this, "Sync failed — check IP, Wi-Fi & pairing code", Toast.LENGTH_SHORT).show()
                         }
-                    } catch (_: Exception) {
-                        runOnUiThread { Toast.makeText(this, "Could not reach $ip:8787", Toast.LENGTH_SHORT).show() }
                     }
                 }
             })
-        }, input)
+        }, ipInput)
     }
 
     private fun appRuleFor(pkg: String): JSONObject =
@@ -2952,10 +3071,25 @@ class MainActivity : AppCompatActivity() {
                         when (key) {
                             "⌫" -> if (entered.isNotEmpty()) entered.deleteCharAt(entered.length - 1)
                             "OK" -> {
-                                if (nativeHandle != 0L && NativeBridge.nativeVerifyPin(nativeHandle, entered.toString())) {
+                                val now = System.currentTimeMillis()
+                                if (now < pinLockedUntilMs) {
+                                    val secs = ((pinLockedUntilMs - now + 999L) / 1000L).coerceAtLeast(1L)
+                                    entered.clear()
+                                    Toast.makeText(this@MainActivity, "Too many attempts — try again in ${secs}s", Toast.LENGTH_SHORT).show()
+                                } else if (nativeHandle != 0L && NativeBridge.nativeVerifyPin(nativeHandle, entered.toString())) {
+                                    pinFailedAttempts = 0
+                                    pinLockedUntilMs = 0L
                                     hideModal(); onSuccess(); return@setOnClickListener
                                 } else {
-                                    entered.clear(); Toast.makeText(this@MainActivity, "Incorrect PIN", Toast.LENGTH_SHORT).show()
+                                    entered.clear()
+                                    pinFailedAttempts++
+                                    if (pinFailedAttempts >= 5) {
+                                        pinFailedAttempts = 0
+                                        pinLockedUntilMs = now + 30_000L
+                                        Toast.makeText(this@MainActivity, "Locked for 30s after 5 wrong PINs", Toast.LENGTH_LONG).show()
+                                    } else {
+                                        Toast.makeText(this@MainActivity, "Incorrect PIN (${5 - pinFailedAttempts} left)", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             }
                             else -> if (entered.length < 4) entered.append(key)
@@ -3115,6 +3249,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun dispatchRemoteDpad(keyCode: Int) {
+        try {
+            dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        } catch (_: Exception) {}
+    }
+
+    private fun adjustRemoteVolume(direction: Int) {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+        } catch (_: Exception) {}
+    }
+
     private fun handleRemoteCommand(cmd: String) {
         when {
             cmd == "wallpaper_updated" -> {
@@ -3126,17 +3274,59 @@ class MainActivity : AppCompatActivity() {
                 applyUploadedAssetsIfPresent(force = true)
                 Toast.makeText(this, "Wallpaper updated!", Toast.LENGTH_SHORT).show()
             }
-            cmd == "font_updated" -> { applyUploadedAssetsIfPresent(); Toast.makeText(this, "Font uploaded!", Toast.LENGTH_SHORT).show() }
-            cmd.startsWith("open_url:") -> try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(cmd.removePrefix("open_url:")))) } catch (_: Exception) {}
+            cmd == "font_updated" -> {
+                applyUploadedAssetsIfPresent(force = true)
+                drawerDirty = true
+                dockDirty = true
+                renderDock()
+                if (currentState.optBoolean("app_drawer_open", false)) renderDrawerGrid()
+                Toast.makeText(this, "Custom font updated!", Toast.LENGTH_SHORT).show()
+            }
+            cmd.startsWith("open_url:") -> {
+                val raw = cmd.removePrefix("open_url:").trim()
+                val parsed = try { Uri.parse(raw) } catch (_: Exception) { null }
+                val scheme = parsed?.scheme?.lowercase()
+                if (parsed != null && (scheme == "http" || scheme == "https") && !parsed.host.isNullOrBlank()) {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, parsed).apply {
+                            addCategory(Intent.CATEGORY_BROWSABLE)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    } catch (_: Exception) {
+                        Toast.makeText(this, "No app available to open link", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
             cmd.startsWith("type:") -> showSearchModal(cmd.removePrefix("type:"))
+            cmd == "up" -> dispatchRemoteDpad(KeyEvent.KEYCODE_DPAD_UP)
+            cmd == "down" -> dispatchRemoteDpad(KeyEvent.KEYCODE_DPAD_DOWN)
+            cmd == "left" -> dispatchRemoteDpad(KeyEvent.KEYCODE_DPAD_LEFT)
+            cmd == "right" -> dispatchRemoteDpad(KeyEvent.KEYCODE_DPAD_RIGHT)
+            cmd == "select" -> dispatchRemoteDpad(KeyEvent.KEYCODE_DPAD_CENTER)
             cmd == "drawer" -> toggleAppDrawer()
             cmd == "menu" -> toggleControlCenter()
-            cmd == "back" -> { NativeBridge.nativeHandleKey(nativeHandle, "back"); refreshStateFromRust() }
-            else -> {
-                val res = NativeBridge.nativeHandleKey(nativeHandle, cmd)
-                if (res.startsWith("launch:")) launchAppWithChecks(res.removePrefix("launch:"), res)
-                refreshStateFromRust()
+            cmd == "settings" -> openSettingsScreen()
+            cmd == "home" -> {
+                if (modalBackdrop.visibility == View.VISIBLE) hideModal()
+                if (profileOverlay.visibility == View.VISIBLE) hideProfileOverlay()
+                if (currentState.optBoolean("control_center_open", false)) toggleControlCenter()
+                if (currentState.optBoolean("app_drawer_open", false)) setAppDrawerOpen(false)
+                dockContainer.post { dockContainer.getChildAt(lastDockFocusIdx.coerceIn(0, (dockContainer.childCount - 1).coerceAtLeast(0)))?.requestFocus() }
             }
+            cmd == "back" -> {
+                when {
+                    modalBackdrop.visibility == View.VISIBLE -> hideModal()
+                    profileOverlay.visibility == View.VISIBLE -> hideProfileOverlay()
+                    currentState.optBoolean("control_center_open", false) -> toggleControlCenter()
+                    currentState.optBoolean("app_drawer_open", false) -> setAppDrawerOpen(false)
+                }
+            }
+            cmd == "vol_up" -> adjustRemoteVolume(AudioManager.ADJUST_RAISE)
+            cmd == "vol_down" -> adjustRemoteVolume(AudioManager.ADJUST_LOWER)
+            cmd == "mute" -> adjustRemoteVolume(AudioManager.ADJUST_TOGGLE_MUTE)
+            cmd == "play_pause" -> NowPlayingState.dispatchControl(this, NowPlayingState.playPauseIntent, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            cmd == "next" -> NowPlayingState.dispatchControl(this, NowPlayingState.nextIntent, KeyEvent.KEYCODE_MEDIA_NEXT)
+            cmd == "prev" -> NowPlayingState.dispatchControl(this, NowPlayingState.prevIntent, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
         }
     }
 
