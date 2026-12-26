@@ -2576,7 +2576,7 @@ class MainActivity : AppCompatActivity() {
                 })
             }
             inner.addView(TextView(this).apply {
-                text = "Scan on home Wi-Fi for D-pad, media, volume, search & wallpaper/font upload"
+                text = "Scan on home Wi-Fi for D-pad, media, volume, widgets, wallpaper & font upload"
                 textSize = sp(11f); setTextColor(Color.parseColor("#94A3B8")); gravity = Gravity.CENTER
                 setPadding(0, u(6), 0, u(14))
             })
@@ -3136,15 +3136,15 @@ class MainActivity : AppCompatActivity() {
         val rule = appRuleFor(pkg)
 
         if (isAppLocked(pkg)) {
-            showPinKeypadModal("Locked App — PIN (0000)") { launchWithRules(pkg, label, rule) }
+            showPinKeypadModal("Locked App — Enter PIN") { launchWithRules(pkg, label, rule) }
             return
         }
         if (activeId == "kids" && settings.optBoolean("kids_curfew_enabled", false) && (hour >= curfewHour || hour < 6)) {
-            showPinKeypadModal("Bedtime Curfew ($curfewHour:00) — PIN (0000)") { launchWithRules(pkg, label, rule) }
+            showPinKeypadModal("Bedtime Curfew ($curfewHour:00) — Enter PIN") { launchWithRules(pkg, label, rule) }
             return
         }
         if (activeId == "kids") {
-            showPinKeypadModal("Kids Profile — PIN (0000)") { launchWithRules(pkg, label, rule) }
+            showPinKeypadModal("Kids Profile — Enter PIN") { launchWithRules(pkg, label, rule) }
             return
         }
         launchWithRules(pkg, label, rule)
@@ -3280,6 +3280,13 @@ class MainActivity : AppCompatActivity() {
                 renderDock()
                 if (currentState.optBoolean("app_drawer_open", false)) renderDrawerGrid()
                 Toast.makeText(this, "Custom font updated!", Toast.LENGTH_SHORT).show()
+            }
+            cmd == "widgets_updated" -> {
+                saveConfigToDisk()
+                refreshStateFromRust()
+                lastWidgetsKey = ""
+                renderWidgetsStrip()
+                Toast.makeText(this, "Widgets updated from phone!", Toast.LENGTH_SHORT).show()
             }
             cmd.startsWith("open_url:") -> {
                 val raw = cmd.removePrefix("open_url:").trim()

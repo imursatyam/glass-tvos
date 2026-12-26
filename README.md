@@ -23,7 +23,7 @@
 
 Stock Android TV and Google TV home screens are bloated with autoplay ads, sponsored rows, and sluggish animations. **Glass TvOs** replaces that clutter with a **5 MB native Rust + Kotlin launcher** featuring a true 4K smoked-glass aesthetic, crisp D-pad navigation, zero tracking, zero ads, and full customization — all built and signed directly on GitHub Actions.
 
-| Feature | Stock Google TV / Fire OS | Typical Open Launchers | **Glass TvOs v2.3.0** |
+| Feature | Stock Google TV / Fire OS | Typical Open Launchers | **Glass TvOs v2.4.0** |
 | :--- | :---: | :---: | :---: |
 | Ads / Sponsored Rows | Heavy | None | **Zero** |
 | Core Engine | Java / Web | Kotlin / Java | **Pure Rust (`.so` via JNI)** |
@@ -33,9 +33,9 @@ Stock Android TV and Google TV home screens are bloated with autoplay ads, spons
 | Dock ↔ iPhone-style Nav Pill Morph | No | No | **Yes (smooth overshoot morph)** |
 | Compact Zero-Scroll Control Center | No | Basic drawer | **Yes (3×3 grid, inline media, RAM ring, dual sliders)** |
 | Two-Pane Grouped Settings + OS Hub | Fragmented | Single list | **Yes (7 categories, Wallpaper Gallery, swatches)** |
-| Built-in QR Phone Web Remote | Separate app | No | **Yes (Token-paired Rust HTTP server `:8787`)** |
-| Live Weather, HDMI Inputs & Inbox | Scattered | No | **Yes (all built-in, optional toggles)** |
-| Multi-Profile PIN Lock & Curfew | Limited | No | **Yes (Family / Cinema / Kids + lockout)** |
+| Built-in QR Phone Web Remote | Separate app | No | **Yes (Token-paired Rust HTTP `:8787` + Widgets)** |
+| In-App OTA Updater (SHA-256 verified) | OS only | No | **Yes (GitHub Releases + FileProvider installer)** |
+| Multi-Profile Custom PIN Lock & Curfew | Limited | No | **Yes (Family / Cinema / Kids + 5-try lockout)** |
 
 ---
 
@@ -78,7 +78,14 @@ Stock Android TV and Google TV home screens are bloated with autoplay ads, spons
 
 ---
 
-## What's New in `v2.3.0`
+## What's New in `v2.4.0`
+
+- **Verified In-App OTA Updater** — *Settings → Backup & About → Check for Updates* now shows a frosted glass **Update Available** modal with size and release notes, downloads `GlassTvOs-release-signed.apk` over HTTPS with live `%` progress, verifies its **SHA-256** checksum against GitHub's release digest, handles `Install unknown apps`, and launches Android's package installer via a scoped `FileProvider`.
+- **Custom Widgets Creation & `.json` Upload Through Phone (`:8787`)** — Added authenticated `GET / POST / DELETE /widgets` and `POST /upload/widgets` endpoints in Rust plus a live **Custom Home Widgets** builder right inside the phone web remote (live list, color picker, delete button, and `.json` pack upload — syncs straight to your TV Home screen!).
+- **Custom Kids / Locked-App PIN** — New **Change Kids / Lock PIN** modal in *Settings → Profiles & Safety* (persisted with multi-round salted hashing, redacted from backups & LAN sync, and fixed locked-app PIN verification when triggered from the Family profile!).
+- **Round 2 Audit Fixes** — RAII `WorkerGuard` preventing thread-slot leaks on panic, unique per-upload temp files in `atomic_write`, secret-redacted `Downloads/` backups, main-thread disk I/O removed from `GlassDreamService`, exact `notificationKey` tracking in `MediaNowPlayingService`, and `169.254.*` blocked in P2P Sync.
+
+### Previous (`v2.3.0`)
 
 - **Fixed & Paired QR Phone Web Remote (`:8787`)** — Complete overhaul of the built-in Rust HTTP remote server:
   - Per-session **pairing token** embedded in the QR code (and displayed for manual entry), verified in constant time via `X-Glass-Token` header or `?token=`.

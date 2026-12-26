@@ -11,8 +11,8 @@ android {
         applicationId = "dev.glasstvos.launcher"
         minSdk = 24
         targetSdk = 35
-        versionCode = 15
-        versionName = "2.3.0"
+        versionCode = 16
+        versionName = "2.4.0"
 
         ndk {
             abiFilters += if (project.findProperty("includeX86")?.toString() == "true") {

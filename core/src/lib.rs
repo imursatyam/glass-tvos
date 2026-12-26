@@ -195,7 +195,8 @@ pub struct AppRule {
 }
 
 /// Lightweight community dashboard widget tile.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct WidgetCard {
     pub id: String,
     pub title: String,
@@ -424,6 +425,8 @@ pub struct PersistentConfig {
     pub dock_order: Vec<String>,
     pub app_rules: HashMap<String, AppRule>,
     pub widgets: Vec<WidgetCard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kids_pin_hash: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -680,9 +683,61 @@ fn redact_config_for_sync(json: &str) -> String {
     let Ok(mut cfg) = serde_json::from_str::<PersistentConfig>(json) else {
         return "{}".to_string();
     };
-    // Never leak Home Assistant webhook URLs / bearer paths over LAN P2P sync.
+    // Never leak Home Assistant webhook URLs / bearer paths or PIN hashes over LAN P2P sync.
     cfg.settings.home_assistant_webhook.clear();
+    cfg.kids_pin_hash = None;
     serde_json::to_string(&cfg).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn sanitize_widget_card(raw: WidgetCard) -> Option<WidgetCard> {
+    let title: String = raw.title.trim().chars().filter(|c| !c.is_control()).take(48).collect();
+    if title.is_empty() {
+        return None;
+    }
+    let id_src = if raw.id.trim().is_empty() { &title } else { raw.id.trim() };
+    let id: String = id_src
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(48)
+        .collect();
+    let id = id.trim_matches('_').to_string();
+    if id.is_empty() {
+        return None;
+    }
+    let value: String = raw.value.trim().chars().filter(|c| !c.is_control()).take(64).collect();
+    let hex_raw = raw.accent_hex.trim();
+    let accent_hex = if hex_raw.starts_with('#')
+        && (hex_raw.len() == 7 || hex_raw.len() == 9)
+        && hex_raw[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        hex_raw.to_string()
+    } else {
+        "#38BDF8".to_string()
+    };
+    Some(WidgetCard {
+        id,
+        title,
+        value,
+        accent_hex,
+    })
+}
+
+fn parse_widgets_upload_json(bytes: &[u8]) -> Result<Vec<WidgetCard>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "Widgets JSON must be UTF-8".to_string())?;
+    let trimmed = text.trim();
+    let list: Vec<WidgetCard> = if trimmed.starts_with('[') {
+        serde_json::from_str(trimmed).map_err(|e| format!("Invalid widgets array JSON: {e}"))?
+    } else {
+        let single: WidgetCard =
+            serde_json::from_str(trimmed).map_err(|e| format!("Invalid widget JSON: {e}"))?;
+        vec![single]
+    };
+    let clean: Vec<WidgetCard> = list.into_iter().filter_map(sanitize_widget_card).take(6).collect();
+    if clean.is_empty() {
+        return Err("No valid widgets found (need at least a title)".to_string());
+    }
+    Ok(clean)
 }
 
 fn atomic_write(dest: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -845,6 +900,7 @@ pub struct GlassTvEngine {
     remote_port: u16,
     remote_host_enabled: bool,
     remote_token: Arc<Mutex<String>>,
+    shared_widgets: Arc<Mutex<Vec<WidgetCard>>>,
 }
 
 impl Default for GlassTvEngine {
@@ -905,6 +961,20 @@ impl GlassTvEngine {
             remote_port: 8787,
             remote_host_enabled: false,
             remote_token: Arc::new(Mutex::new(generate_remote_token())),
+            shared_widgets: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn current_widgets(&self) -> Vec<WidgetCard> {
+        self.shared_widgets
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| self.widgets.clone())
+    }
+
+    fn sync_widgets_to_shared(&mut self) {
+        if let Ok(mut g) = self.shared_widgets.lock() {
+            *g = self.widgets.clone();
         }
     }
 
@@ -1259,37 +1329,28 @@ impl GlassTvEngine {
     }
 
     pub fn add_widget(&mut self, id: &str, title: &str, value: &str, accent_hex: &str) {
-        let tid: String = id.trim().chars().take(48).collect();
-        let t: String = title.trim().chars().take(48).collect();
-        if tid.is_empty() || t.is_empty() {
+        let Some(card) = sanitize_widget_card(WidgetCard {
+            id: id.to_string(),
+            title: title.to_string(),
+            value: value.to_string(),
+            accent_hex: accent_hex.to_string(),
+        }) else {
             return;
-        }
-        let val: String = value.trim().chars().take(64).collect();
-        let hex_raw = accent_hex.trim();
-        let hex = if hex_raw.starts_with('#')
-            && (hex_raw.len() == 7 || hex_raw.len() == 9)
-            && hex_raw[1..].bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            hex_raw.to_string()
-        } else {
-            "#38BDF8".to_string()
         };
-        let card = WidgetCard {
-            id: tid.clone(),
-            title: t,
-            value: val,
-            accent_hex: hex,
-        };
-        if let Some(existing) = self.widgets.iter_mut().find(|w| w.id == tid) {
+        self.widgets = self.current_widgets();
+        if let Some(existing) = self.widgets.iter_mut().find(|w| w.id == card.id) {
             *existing = card;
         } else if self.widgets.len() < 6 {
             self.widgets.push(card);
         }
+        self.sync_widgets_to_shared();
         self.update_sync_snapshot();
     }
 
     pub fn remove_widget(&mut self, id: &str) {
+        self.widgets = self.current_widgets();
         self.widgets.retain(|w| w.id != id.trim());
+        self.sync_widgets_to_shared();
         self.update_sync_snapshot();
     }
 
@@ -1520,14 +1581,35 @@ impl GlassTvEngine {
 
     pub fn verify_pin(&self, pin: &str) -> bool {
         let active = &self.profiles[self.active_profile_idx];
-        match active.pin_hash {
+        let (target_id, expected_opt) = if let Some(expected) = active.pin_hash {
+            (active.id.as_str(), Some(expected))
+        } else {
+            // Locked apps checked from Family/Cinema use the Kids/Lock PIN.
+            ("kids", self.profiles.iter().find(|p| p.id == "kids").and_then(|p| p.pin_hash))
+        };
+        match expected_opt {
             Some(expected) => {
-                let candidate = format!("{:016x}", hash_pin(&format!("glass-tvos:{}", active.id), pin));
+                let candidate = format!("{:016x}", hash_pin(&format!("glass-tvos:{target_id}"), pin));
                 let target = format!("{expected:016x}");
                 ct_eq(&candidate, &target)
             }
             None => true,
         }
+    }
+
+    pub fn set_profile_pin(&mut self, profile_id: &str, new_pin: &str) -> Result<(), String> {
+        let trimmed = new_pin.trim();
+        if !(4..=8).contains(&trimmed.len()) || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("PIN must be 4 to 8 digits".to_string());
+        }
+        let target_id = if profile_id.trim().is_empty() { "kids" } else { profile_id.trim() };
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == target_id) else {
+            return Err("Unknown profile".to_string());
+        };
+        profile.pin_hash = Some(hash_pin(&format!("glass-tvos:{target_id}"), trimmed));
+        self.last_action = Some("pin_updated".to_string());
+        self.update_sync_snapshot();
+        Ok(())
     }
 
     pub fn search(&self, query: &str) -> Vec<AppEntry> {
@@ -1588,7 +1670,8 @@ impl GlassTvEngine {
             custom_labels: self.custom_labels.clone(),
             dock_order: self.dock_order.clone(),
             app_rules: self.app_rules.clone(),
-            widgets: self.widgets.clone(),
+            widgets: self.current_widgets(),
+            kids_pin_hash: self.profiles.iter().find(|p| p.id == "kids").and_then(|p| p.pin_hash),
         };
         serde_json::to_string_pretty(&cfg).unwrap_or_else(|_| "{}".to_string())
     }
@@ -1623,6 +1706,11 @@ impl GlassTvEngine {
         if let Some(pid) = cfg.active_profile_id {
             self.switch_profile(&pid);
         }
+        if let Some(pin_hash) = cfg.kids_pin_hash {
+            if let Some(kids) = self.profiles.iter_mut().find(|p| p.id == "kids") {
+                kids.pin_hash = Some(pin_hash);
+            }
+        }
         self.pinned_packages = cfg.pinned_packages.into_iter().take(200).collect();
         self.hidden_packages = cfg.hidden_packages.into_iter().take(400).collect();
         self.locked_packages = cfg.locked_packages.into_iter().take(400).collect();
@@ -1634,7 +1722,8 @@ impl GlassTvEngine {
             .collect();
         self.dock_order = cfg.dock_order.into_iter().take(20).collect();
         self.app_rules = cfg.app_rules.into_iter().take(400).collect();
-        self.widgets = cfg.widgets.into_iter().take(6).collect();
+        self.widgets = cfg.widgets.into_iter().filter_map(sanitize_widget_card).take(6).collect();
+        self.sync_widgets_to_shared();
         for app in &mut self.apps {
             app.pinned = self.pinned_packages.contains(&app.package_name);
             app.hidden = self.hidden_packages.contains(&app.package_name);
@@ -1674,6 +1763,7 @@ impl GlassTvEngine {
         let sync_data = self.sync_snapshot.clone();
         let upload_dir_arc = self.upload_dir.clone();
         let token_arc = self.remote_token.clone();
+        let widgets_arc = self.shared_widgets.clone();
         let active_workers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         self.remote_stop = Some(stop);
         self.remote_port = bound_port;
@@ -1712,6 +1802,7 @@ impl GlassTvEngine {
                         let sync_data = sync_data.clone();
                         let upload_dir_arc = upload_dir_arc.clone();
                         let token_arc = token_arc.clone();
+                        let widgets_arc = widgets_arc.clone();
 
                         thread::spawn(move || {
                             let _guard = _worker_guard;
@@ -1950,6 +2041,84 @@ impl GlassTvEngine {
                                 } else {
                                     write_http_response(&mut stream, "500 Internal Server Error", "text/plain; charset=utf-8", b"Upload dir unavailable", false);
                                 }
+                            } else if path == "/widgets" {
+                                if method == "GET" {
+                                    let body = widgets_arc
+                                        .lock()
+                                        .ok()
+                                        .and_then(|g| serde_json::to_string(&*g).ok())
+                                        .unwrap_or_else(|| "[]".to_string());
+                                    write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", body.as_bytes(), false);
+                                } else if method == "POST" {
+                                    if body_bytes.is_empty() || body_bytes.len() > 8 * 1024 {
+                                        write_http_response(&mut stream, "400 Bad Request", "text/plain; charset=utf-8", b"Widget JSON must be 1..8192 bytes", false);
+                                    } else {
+                                        match parse_widgets_upload_json(body_bytes) {
+                                            Ok(mut items) => {
+                                                let card = items.remove(0);
+                                                if let Ok(mut g) = widgets_arc.lock() {
+                                                    if let Some(existing) = g.iter_mut().find(|w| w.id == card.id) {
+                                                        *existing = card;
+                                                    } else if g.len() < 6 {
+                                                        g.push(card);
+                                                    } else {
+                                                        write_http_response(&mut stream, "400 Bad Request", "text/plain; charset=utf-8", b"Max 6 widgets allowed", false);
+                                                        return;
+                                                    }
+                                                }
+                                                if let Ok(mut q) = queue.lock() {
+                                                    q.push("widgets_updated".to_string());
+                                                }
+                                                let body = widgets_arc
+                                                    .lock()
+                                                    .ok()
+                                                    .and_then(|g| serde_json::to_string(&*g).ok())
+                                                    .unwrap_or_else(|| "[]".to_string());
+                                                write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", body.as_bytes(), false);
+                                            }
+                                            Err(msg) => write_http_response(&mut stream, "400 Bad Request", "text/plain; charset=utf-8", msg.as_bytes(), false),
+                                        }
+                                    }
+                                } else if method == "DELETE" {
+                                    let wid = params.get("id").map(|s| s.trim()).unwrap_or("");
+                                    if wid.is_empty() {
+                                        write_http_response(&mut stream, "400 Bad Request", "text/plain; charset=utf-8", b"Missing widget id", false);
+                                    } else {
+                                        if let Ok(mut g) = widgets_arc.lock() {
+                                            g.retain(|w| w.id != wid);
+                                        }
+                                        if let Ok(mut q) = queue.lock() {
+                                            q.push("widgets_updated".to_string());
+                                        }
+                                        let body = widgets_arc
+                                            .lock()
+                                            .ok()
+                                            .and_then(|g| serde_json::to_string(&*g).ok())
+                                            .unwrap_or_else(|| "[]".to_string());
+                                        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", body.as_bytes(), false);
+                                    }
+                                } else {
+                                    write_http_response(&mut stream, "405 Method Not Allowed", "text/plain; charset=utf-8", b"Use GET, POST, or DELETE", false);
+                                }
+                            } else if path == "/upload/widgets" {
+                                if method != "POST" {
+                                    write_http_response(&mut stream, "405 Method Not Allowed", "text/plain; charset=utf-8", b"POST required", false);
+                                } else if body_bytes.is_empty() || body_bytes.len() > 64 * 1024 {
+                                    write_http_response(&mut stream, "400 Bad Request", "text/plain; charset=utf-8", b"Widgets JSON must be 1..65536 bytes", false);
+                                } else {
+                                    match parse_widgets_upload_json(body_bytes) {
+                                        Ok(items) => {
+                                            if let Ok(mut g) = widgets_arc.lock() {
+                                                *g = items;
+                                            }
+                                            if let Ok(mut q) = queue.lock() {
+                                                q.push("widgets_updated".to_string());
+                                            }
+                                            write_http_response(&mut stream, "200 OK", "text/plain; charset=utf-8", b"uploaded", false);
+                                        }
+                                        Err(msg) => write_http_response(&mut stream, "400 Bad Request", "text/plain; charset=utf-8", msg.as_bytes(), false),
+                                    }
+                                }
                             } else if path == "/sync/export" {
                                 let body = sync_data.lock().map(|g| g.clone()).unwrap_or_else(|_| "{}".into());
                                 write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", body.as_bytes(), false);
@@ -2061,7 +2230,7 @@ impl GlassTvEngine {
         let strings = LocalizedStrings::for_lang(&self.settings.language);
 
         EngineSnapshot {
-            version: "2.3.0".to_string(),
+            version: "2.4.0".to_string(),
             theme: self.theme,
             theme_style,
             settings: self.settings.clone(),
@@ -2091,7 +2260,7 @@ impl GlassTvEngine {
             gaming_apps,
             hidden_apps: self.hidden_apps(),
             apps: visible,
-            widgets: self.widgets.clone(),
+            widgets: self.current_widgets(),
             app_rules: self.app_rules.clone(),
             all_apps_count: self.apps.len(),
             last_action: self.last_action.clone(),
@@ -2109,29 +2278,37 @@ impl Drop for GlassTvEngine {
     }
 }
 
-const REMOTE_HTML: &str = r#"<!doctype html>
+const REMOTE_HTML: &str = r##"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <title>Glass TvOs Remote</title>
 <style>
 :root{color-scheme:dark;--bg:#0b0d11;--card:rgba(24,26,32,.86);--line:rgba(255,255,255,.16);--accent:#38bdf8;--muted:#94a3b8;--ok:#34d399;--err:#f87171}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-body{margin:0;min-height:100vh;background:radial-gradient(circle at 20% 0%,#162436 0%,var(--bg) 52%);color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;padding:18px}
-.shell{width:100%;max-width:390px;background:var(--card);border:1px solid var(--line);border-radius:28px;padding:20px;box-shadow:0 24px 60px rgba(0,0,0,.48);backdrop-filter:blur(22px);display:flex;flex-direction:column;gap:14px}
+body{margin:0;min-height:100vh;background:radial-gradient(circle at 20% 0%,#162436 0%,var(--bg) 52%);color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;padding:16px}
+.shell{width:100%;max-width:400px;background:var(--card);border:1px solid var(--line);border-radius:28px;padding:18px;box-shadow:0 24px 60px rgba(0,0,0,.48);backdrop-filter:blur(22px);display:flex;flex-direction:column;gap:12px}
 .top{display:flex;align-items:center;justify-content:space-between}
 h1{font-size:15px;letter-spacing:.22em;margin:0;font-weight:700}
+h2{font-size:11px;letter-spacing:.14em;color:var(--muted);margin:4px 0 0;text-transform:uppercase}
 .badge{font-size:11px;padding:4px 9px;border-radius:999px;background:rgba(56,189,248,.16);color:var(--accent);border:1px solid rgba(56,189,248,.3)}
-.dpad{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:6px 14px}
-button{background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:16px;padding:13px 10px;font-size:14px;font-weight:600;cursor:pointer;transition:transform .08s,background .12s}
+.dpad{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:4px 14px}
+button{background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:16px;padding:12px 10px;font-size:14px;font-weight:600;cursor:pointer;transition:transform .08s,background .12s}
 button:active{transform:scale(.96);background:var(--accent);color:#060a10}
 button.ok{background:rgba(255,255,255,.18);border-color:rgba(255,255,255,.32);font-weight:700}
 .row{display:flex;gap:8px}
-.row button{flex:1;padding:11px 6px;font-size:12.5px}
+.row button{flex:1;padding:10px 6px;font-size:12.5px}
 .pair{display:flex;gap:8px;align-items:center}
-input[type=text],input[type=url],input[type=password]{flex:1;min-width:0;background:rgba(255,255,255,.07);color:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:13px;outline:none}
+input[type=text],input[type=url],input[type=password]{flex:1;min-width:0;background:rgba(255,255,255,.07);color:#fff;border:1px solid var(--line);border-radius:12px;padding:9px 11px;font-size:13px;outline:none}
+input[type=color]{width:38px;height:36px;padding:2px;background:rgba(255,255,255,.07);border:1px solid var(--line);border-radius:10px;cursor:pointer}
 input:focus{border-color:var(--accent)}
-.uploads{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.uBtn{display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.06);border:1px dashed rgba(255,255,255,.22);border-radius:14px;padding:10px 8px;font-size:12px;color:#cbd5e1;cursor:pointer;text-align:center}
+.uploads{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.uBtn{display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.06);border:1px dashed rgba(255,255,255,.22);border-radius:14px;padding:10px 6px;font-size:11.5px;color:#cbd5e1;cursor:pointer;text-align:center}
 .uBtn input{display:none}
+.wbox{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);border-radius:18px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.wlist{display:flex;flex-direction:column;gap:6px}
+.witem{display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:7px 9px;font-size:12.5px}
+.wdot{width:9px;height:9px;border-radius:50%;flex:0 0 9px}
+.wtxt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wdel{flex:0 0 auto;padding:4px 9px;font-size:12px;border-radius:9px;background:rgba(248,113,113,.16);color:#fca5a5;border-color:rgba(248,113,113,.3)}
 #st{min-height:18px;font-size:12px;text-align:center;color:var(--ok)}
 #st.err{color:var(--err)}
 .hide{display:none!important}
@@ -2140,7 +2317,7 @@ input:focus{border-color:var(--accent)}
   <div class="top"><h1>GLASS TVOS</h1><span id="bdg" class="badge">Paired</span></div>
   <div id="pairBox" class="pair hide">
     <input id="tokIn" type="password" placeholder="Pairing code from TV QR screen">
-    <button onclick="saveTok()" style="flex:0 0 auto;padding:10px 14px">Pair</button>
+    <button onclick="saveTok()" style="flex:0 0 auto;padding:9px 14px">Pair</button>
   </div>
   <div class="dpad">
     <div></div><button onclick="c('up')" aria-label="Up">▲</button><div></div>
@@ -2166,15 +2343,28 @@ input:focus{border-color:var(--accent)}
   </div>
   <div class="pair">
     <input id="u" type="url" placeholder="https:// link to open on TV" onkeydown="if(event.key==='Enter')openUrl()">
-    <button onclick="openUrl()" style="flex:0 0 auto;padding:10px 14px">Open</button>
+    <button onclick="openUrl()" style="flex:0 0 auto;padding:9px 14px">Open</button>
   </div>
   <div class="pair">
     <input id="t" type="text" placeholder="Search apps or titles" onkeydown="if(event.key==='Enter')sendText()">
-    <button onclick="sendText()" style="flex:0 0 auto;padding:10px 14px">Go</button>
+    <button onclick="sendText()" style="flex:0 0 auto;padding:9px 14px">Go</button>
   </div>
   <div class="uploads">
-    <label class="uBtn">Wallpaper<input type="file" accept="image/png,image/jpeg,image/webp" onchange="up('/upload/wallpaper',this.files[0])"></label>
-    <label class="uBtn">Custom Font<input type="file" accept=".ttf,.otf,.woff,.woff2" onchange="up('/upload/font',this.files[0])"></label>
+    <label class="uBtn">Wallpaper<input type="file" accept="image/png,image/jpeg,image/webp" onchange="up('/upload/wallpaper',this.files[0],8*1024*1024)"></label>
+    <label class="uBtn">Font (.ttf)<input type="file" accept=".ttf,.otf,.woff,.woff2" onchange="up('/upload/font',this.files[0],8*1024*1024)"></label>
+    <label class="uBtn">Widgets .json<input type="file" accept="application/json,.json" onchange="upWidgets(this.files[0])"></label>
+  </div>
+  <div class="wbox">
+    <h2>Custom Home Widgets (max 6)</h2>
+    <div id="wlist" class="wlist"></div>
+    <div class="pair">
+      <input id="wt" type="text" placeholder="Title (e.g. NAS)" maxlength="48">
+      <input id="wv" type="text" placeholder="Value (e.g. Online)" maxlength="64">
+    </div>
+    <div class="pair">
+      <input id="wc" type="color" value="#38bdf8" aria-label="Widget Accent">
+      <button onclick="addWidget()" style="flex:1;padding:9px 12px">Add / Update Widget</button>
+    </div>
   </div>
   <div id="st"></div>
 </div>
@@ -2182,10 +2372,10 @@ input:focus{border-color:var(--accent)}
 const qs=new URLSearchParams(location.search);
 let tok=qs.get('token')||sessionStorage.getItem('gt_tok')||'';
 if(qs.get('token')){sessionStorage.setItem('gt_tok',tok);history.replaceState({},'',location.pathname);}
-const st=document.getElementById('st'),bdg=document.getElementById('bdg'),pairBox=document.getElementById('pairBox');
+const st=document.getElementById('st'),bdg=document.getElementById('bdg'),pairBox=document.getElementById('pairBox'),wlist=document.getElementById('wlist');
 function show(msg,isErr){st.textContent=msg;st.className=isErr?'err':'';}
 function syncBadge(){bdg.textContent=tok?'Paired':'Unpaired';pairBox.className=tok?'pair hide':'pair';}
-function saveTok(){tok=document.getElementById('tokIn').value.trim();if(tok){sessionStorage.setItem('gt_tok',tok);syncBadge();show('Paired — tap any button');}}
+function saveTok(){tok=document.getElementById('tokIn').value.trim();if(tok){sessionStorage.setItem('gt_tok',tok);syncBadge();show('Paired — loading widgets…');loadWidgets();}}
 syncBadge();
 async function req(url,opts={}){
   if(!tok){syncBadge();show('Enter pairing code from TV',true);return null;}
@@ -2198,12 +2388,36 @@ async function req(url,opts={}){
     return txt;
   }catch(_){show('TV unreachable on Wi-Fi',true);return null;}
 }
+function renderWidgets(arr){
+  wlist.innerHTML='';
+  if(!Array.isArray(arr)||!arr.length){const d=document.createElement('div');d.style.cssText='font-size:12px;color:#94a3b8;text-align:center';d.textContent='No custom widgets yet';wlist.appendChild(d);return;}
+  arr.forEach(w=>{
+    const row=document.createElement('div');row.className='witem';
+    const dot=document.createElement('span');dot.className='wdot';dot.style.background=w.accent_hex||'#38bdf8';
+    const tx=document.createElement('span');tx.className='wtxt';tx.textContent=w.value?(w.title+': '+w.value):w.title;
+    const del=document.createElement('button');del.className='wdel';del.textContent='×';del.onclick=()=>delWidget(w.id);
+    row.append(dot,tx,del);wlist.appendChild(row);
+  });
+}
+async function loadWidgets(){if(!tok)return;const txt=await req('/widgets');if(txt!==null){try{renderWidgets(JSON.parse(txt));}catch(_){}}}
+async function addWidget(){
+  const title=document.getElementById('wt').value.trim();
+  const value=document.getElementById('wv').value.trim();
+  const accent_hex=document.getElementById('wc').value||'#38bdf8';
+  if(!title){show('Enter widget title',true);return;}
+  const id=title.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'').slice(0,32)||'widget';
+  const txt=await req('/widgets',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,title,value,accent_hex})});
+  if(txt!==null){try{renderWidgets(JSON.parse(txt));}catch(_){}document.getElementById('wt').value='';document.getElementById('wv').value='';show('Widget synced to TV!');}
+}
+async function delWidget(id){const txt=await req('/widgets?id='+encodeURIComponent(id),{method:'DELETE'});if(txt!==null){try{renderWidgets(JSON.parse(txt));}catch(_){}show('Widget removed');}}
 async function c(k){const ok=await req('/cmd/'+k);if(ok!==null)show('Sent: '+k);}
 async function openUrl(){const v=document.getElementById('u').value.trim();if(!v)return;const ok=await req('/open?url='+encodeURIComponent(v));if(ok!==null){show('Opened link on TV');document.getElementById('u').value='';}}
 async function sendText(){const v=document.getElementById('t').value.trim();if(!v)return;const ok=await req('/type?text='+encodeURIComponent(v));if(ok!==null){show('Sent search to TV');document.getElementById('t').value='';}}
-async function up(ep,f){if(!f)return;if(f.size>8*1024*1024){show('Max file size is 8 MB',true);return;}show('Uploading '+f.name+'…');const ok=await req(ep,{method:'POST',body:f});if(ok!==null)show('Updated on TV!');}
+async function up(ep,f,maxB){if(!f)return;if(f.size>maxB){show('Max file size exceeded',true);return;}show('Uploading '+f.name+'…');const ok=await req(ep,{method:'POST',body:f});if(ok!==null)show('Updated on TV!');}
+async function upWidgets(f){if(!f)return;if(f.size>65536){show('Widgets JSON max 64 KB',true);return;}show('Uploading widgets…');const ok=await req('/upload/widgets',{method:'POST',headers:{'Content-Type':'application/json'},body:f});if(ok!==null){show('Widgets uploaded to TV!');loadWidgets();}}
+if(tok)loadWidgets();
 </script>
-</body></html>"#;
+</body></html>"##;
 
 #[cfg(feature = "android")]
 mod android_jni {
@@ -2841,6 +3055,26 @@ mod android_jni {
             .unwrap_or_default();
         string_to_jstr(&mut env, out)
     }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetProfilePin(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        profile_id: JString,
+        new_pin: JString,
+    ) -> jboolean {
+        let pid = jstr_to_string(&mut env, &profile_id);
+        let pin = jstr_to_string(&mut env, &new_pin);
+        if unsafe { engine_mut(handle) }
+            .map(|e| e.set_profile_pin(&pid, &pin).is_ok())
+            .unwrap_or(false)
+        {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3112,7 +3346,7 @@ mod tests {
         let mut restored = GlassTvEngine::new();
         restored.import_config_json(&saved).unwrap();
         let snap = restored.snapshot();
-        assert_eq!(snap.version, "2.3.0");
+        assert_eq!(snap.version, "2.4.0");
         assert_eq!(snap.settings.wallpaper_preset, "aurora_silk");
         assert_eq!(snap.settings.dock_icon_shape, "circle");
         assert_eq!(snap.settings.drawer_columns, 6);
@@ -3133,5 +3367,84 @@ mod tests {
 
         restored.remove_widget("nas");
         assert!(restored.snapshot().widgets.is_empty());
+    }
+
+    #[test]
+    fn custom_pin_persists_redacts_and_locks_from_family_profile() {
+        let mut engine = GlassTvEngine::new();
+        assert!(engine.verify_pin("0000"));
+        assert!(!engine.verify_pin("4321"));
+        assert!(engine.set_profile_pin("kids", "12").is_err());
+        assert!(engine.set_profile_pin("kids", "abcd").is_err());
+        assert!(engine.set_profile_pin("kids", "4321").is_ok());
+        // Locked apps checked from Family profile must check the custom kids PIN hash!
+        assert!(engine.verify_pin("4321"));
+        assert!(!engine.verify_pin("0000"));
+
+        let saved = engine.export_config_json();
+        let redacted = redact_config_for_sync(&saved);
+        assert!(!redacted.contains("kids_pin_hash"));
+
+        let mut restored = GlassTvEngine::new();
+        restored.import_config_json(&saved).unwrap();
+        assert!(restored.verify_pin("4321"));
+        assert!(!restored.verify_pin("0000"));
+    }
+
+    #[test]
+    fn remote_widgets_crud_and_json_upload() {
+        let mut engine = GlassTvEngine::new();
+        let port = engine.start_remote_server(0).expect("bind");
+        let tok = engine.remote_token();
+
+        let send = |req: &str| -> String {
+            let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+            s.set_read_timeout(Some(std::time::Duration::from_secs(2))).ok();
+            s.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            s.read_to_string(&mut resp).unwrap();
+            resp
+        };
+
+        let body = r##"{"id":"nas","title":"NAS","value":"92% Free","accent_hex":"#34D399"}"##;
+        let post_resp = send(&format!(
+            "POST /widgets HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Glass-Token: {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ));
+        assert!(post_resp.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(engine.poll_remote_command().as_deref(), Some("widgets_updated"));
+        assert_eq!(engine.snapshot().widgets.len(), 1);
+        assert_eq!(engine.snapshot().widgets[0].value, "92% Free");
+
+        let get_resp = send(&format!(
+            "GET /widgets HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Glass-Token: {tok}\r\n\r\n"
+        ));
+        assert!(get_resp.contains("92% Free"));
+
+        let del_resp = send(&format!(
+            "DELETE /widgets?id=nas HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Glass-Token: {tok}\r\n\r\n"
+        ));
+        assert!(del_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(engine.snapshot().widgets.is_empty());
+        assert_eq!(engine.poll_remote_command().as_deref(), Some("widgets_updated"));
+
+        let pack = r##"[{"title":"Plex","value":"Online","accent_hex":"#F59E0B"},{"title":"VPN","value":"Active","accent_hex":"#10B981"}]"##;
+        let up_resp = send(&format!(
+            "POST /upload/widgets HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Glass-Token: {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{pack}",
+            pack.len()
+        ));
+        assert!(up_resp.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(engine.snapshot().widgets.len(), 2);
+        assert_eq!(engine.snapshot().widgets[0].id, "plex");
+        assert_eq!(engine.poll_remote_command().as_deref(), Some("widgets_updated"));
+
+        let bad_pack = r#"[{"title":""}]"#;
+        let bad_resp = send(&format!(
+            "POST /upload/widgets HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Glass-Token: {tok}\r\nContent-Length: {}\r\n\r\n{bad_pack}",
+            bad_pack.len()
+        ));
+        assert!(bad_resp.starts_with("HTTP/1.1 400 Bad Request"));
+
+        engine.stop_remote_server();
     }
 }

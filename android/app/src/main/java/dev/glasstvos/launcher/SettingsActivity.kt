@@ -39,7 +39,7 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Glass TvOs v2.3.0 — Full-screen tvOS 26–style two-pane Settings app.
+ * Glass TvOs v2.4.0 — Full-screen tvOS 26–style two-pane Settings app.
  * True neutral frosted glass over active wallpaper (zero purple tint), exact focus/scroll preservation
  * on every click & reorder, corner brand/badge toggles, Home Assistant webhook, Dashboard Widgets,
  * Kids Curfew hour picker, Wallpaper Gallery, Dock Shape, Uniform Tiles, and Dock App Picker.
@@ -301,7 +301,7 @@ class SettingsActivity : Activity() {
             text = "Settings"; textSize = sp(19f); typeface = uiFontBold; setTextColor(Color.WHITE)
         })
         titleCol.addView(TextView(this).apply {
-            text = "Glass TvOs v2.3.0"; textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#C7CBD1"))
+            text = "Glass TvOs v${installedVersionName()}"; textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#C7CBD1"))
         })
         header.addView(backBtn)
         header.addView(titleCol)
@@ -723,6 +723,9 @@ class SettingsActivity : Activity() {
                         NativeBridge.nativeSetKidsCurfewHour(nativeHandle, next)
                         saveConfig(); refreshState(); rerenderPreservingFocus("action:Curfew Start Hour")
                     }
+                    addActionRow(group, R.drawable.ic_lock, "#A855F7", "Change Kids / Lock PIN", "Protect locked apps & Kids profile (default: 0000)", "Change") {
+                        showChangePinModal()
+                    }
                     addToggleRow(group, R.drawable.ic_accessibility, "#0EA5E9", "Senior High-Contrast Mode", "Larger dock icons, bold banner titles & stronger spacing", "senior_high_contrast", settings)
                     addToggleRow(group, R.drawable.ic_wifi, "#F59E0B", "Party / Guest Mode", "Lock personal apps and settings for visitors", "party_guest_mode", settings)
                 }
@@ -801,7 +804,7 @@ class SettingsActivity : Activity() {
                     addActionRow(group, R.drawable.ic_sync, "#0EA5E9", "Check for Updates", "Query GitHub Releases for newer signed APK builds", "Check") {
                         checkForUpdates()
                     }
-                    addActionRow(group, R.drawable.ic_check, "#14B8A6", "Version", "Rust Core + Liquid Glass Android TV Launcher", "v2.3.0") {}
+                    addActionRow(group, R.drawable.ic_check, "#14B8A6", "Version", "Rust Core + Liquid Glass Android TV Launcher", "v${installedVersionName()}") {}
                     addActionRow(group, R.drawable.ic_shield, "#64748B", "Architecture", "Pure Rust core (.so) + Native Kotlin TV UI", "Release") {}
                 }
             }
@@ -848,7 +851,7 @@ class SettingsActivity : Activity() {
     private fun addWidgetsManagerSection() {
         val widgets = state.optJSONArray("widgets") ?: JSONArray()
         addSection("CUSTOM DASHBOARD WIDGETS") { group ->
-            addActionRow(group, R.drawable.ic_sparkles, "#38BDF8", "Add Dashboard Widget", "Pin custom status pills (Server, NAS, Sports) to Home", "Add") {
+            addActionRow(group, R.drawable.ic_sparkles, "#38BDF8", "Add Dashboard Widget", "Add here or create/upload .json via Phone QR Remote (:8787)", "Add") {
                 showAddWidgetModal()
             }
             for (i in 0 until widgets.length()) {
@@ -1333,13 +1336,66 @@ class SettingsActivity : Activity() {
         }
     }
 
-    /** Exports config JSON to Download/GlassTvOsBackup with scoped-storage fallback (secrets redacted). */
+    private fun installedVersionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "2.4.0"
+    } catch (_: Exception) {
+        "2.4.0"
+    }
+
+    /** Frosted glass modal to change the Kids / Locked Apps PIN safely. */
+    private fun showChangePinModal() {
+        val curIn = android.widget.EditText(this).apply {
+            hint = "Current PIN (default: 0000)"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#9CA3AF"))
+            textSize = sp(12.5f)
+            background = GlassUi.glassPanel(this@SettingsActivity, 0.16f, 0.28f, 12f, "#FFFFFF")
+            setPadding(u(12), u(10), u(12), u(10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(8) }
+        }
+        val newIn = android.widget.EditText(this).apply {
+            hint = "New PIN (4–8 digits)"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#9CA3AF"))
+            textSize = sp(12.5f)
+            background = GlassUi.glassPanel(this@SettingsActivity, 0.16f, 0.28f, 12f, "#FFFFFF")
+            setPadding(u(12), u(10), u(12), u(10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(10) }
+        }
+        showSettingsModal("Change Kids / Lock PIN", { inner ->
+            inner.addView(curIn)
+            inner.addView(newIn)
+            addActionRow(inner, R.drawable.ic_lock, "#A855F7", "Save New PIN", "Applies to locked apps & Kids profile", "Save") {
+                if (nativeHandle == 0L) return@addActionRow
+                val cur = curIn.text.toString().trim()
+                val next = newIn.text.toString().trim()
+                if (!NativeBridge.nativeVerifyPin(nativeHandle, cur)) {
+                    Toast.makeText(this, "Current PIN is incorrect", Toast.LENGTH_SHORT).show()
+                    return@addActionRow
+                }
+                if (next.length !in 4..8 || !next.all { it in '0'..'9' }) {
+                    Toast.makeText(this, "New PIN must be 4 to 8 digits", Toast.LENGTH_SHORT).show()
+                    return@addActionRow
+                }
+                if (NativeBridge.nativeSetProfilePin(nativeHandle, "kids", next)) {
+                    saveConfig(); refreshState(); hideSettingsModal()
+                    Toast.makeText(this, "PIN updated!", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Could not update PIN", Toast.LENGTH_SHORT).show()
+                }
+            }
+            addActionRow(inner, R.drawable.ic_close, "#64748B", "Cancel", "", "Close") { hideSettingsModal() }
+        }, curIn)
+    }
+
+    /** Exports config JSON to Download/GlassTvOsBackup with scoped-storage fallback (secrets & PIN redacted). */
     private fun exportBackupToDownloads() {
         saveConfigNow(async = false)
         val rawPayload = try { configFile.readText() } catch (_: Exception) { "{}" }
         val payload = try {
             val root = JSONObject(rawPayload)
             root.optJSONObject("settings")?.put("home_assistant_webhook", "")
+            root.remove("kids_pin_hash")
             root.toString(2)
         } catch (_: Exception) {
             rawPayload
@@ -1354,16 +1410,16 @@ class SettingsActivity : Activity() {
                 if (!dir.exists()) dir.mkdirs()
                 val outFile = File(dir, "glass_tvos_config.json")
                 outFile.writeText(payload)
-                Toast.makeText(this, "Backup saved (webhooks redacted): ${outFile.absolutePath}", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Backup saved (secrets redacted): ${outFile.absolutePath}", Toast.LENGTH_LONG).show()
                 return
             } catch (_: Exception) {}
         }
         Toast.makeText(this, "Saved internally to ${configFile.absolutePath}", Toast.LENGTH_LONG).show()
     }
 
-    /** Queries GitHub Releases API for newer Glass TvOs signed builds. */
+    /** Queries GitHub Releases API and offers verified in-app APK download + install. */
     private fun checkForUpdates() {
-        val currentVer = "2.3.0"
+        val currentVer = installedVersionName()
         Toast.makeText(this, "Checking GitHub Releases…", Toast.LENGTH_SHORT).show()
         thread(isDaemon = true) {
             var conn: HttpURLConnection? = null
@@ -1386,25 +1442,23 @@ class SettingsActivity : Activity() {
                     }
                     val obj = JSONObject(sb.toString())
                     val tag = obj.optString("tag_name", "v$currentVer").removePrefix("v")
+                    val notes = obj.optString("body", "").trim().take(280)
                     val allowedPrefix = "https://github.com/imursatyam/glass-tvos/releases/"
                     val rawHtmlUrl = obj.optString("html_url", "${allowedPrefix}latest")
                     val safeHtmlUrl = if (rawHtmlUrl.startsWith(allowedPrefix)) rawHtmlUrl else "${allowedPrefix}latest"
-                    val safeApkUrl = obj.optJSONArray("assets")?.let { arr ->
+                    val apkAsset = obj.optJSONArray("assets")?.let { arr ->
                         (0 until arr.length())
                             .mapNotNull { arr.optJSONObject(it) }
                             .firstOrNull { it.optString("name").endsWith(".apk") }
-                            ?.optString("browser_download_url")
-                            ?.takeIf { it.startsWith(allowedPrefix) }
                     }
+                    val safeApkUrl = apkAsset?.optString("browser_download_url")?.takeIf { it.startsWith(allowedPrefix) }
+                    val apkSizeMb = apkAsset?.optLong("size", 0L)?.let { if (it > 0L) String.format(Locale.US, "%.1f MB", it / (1024.0 * 1024.0)) else "" }.orEmpty()
+                    val expectedSha256 = apkAsset?.optString("digest")?.removePrefix("sha256:")?.lowercase(Locale.ROOT)?.takeIf { it.length == 64 }
                     val newer = isNewerSemver(tag, currentVer)
                     runOnUiThread {
+                        if (isDestroyed || isFinishing) return@runOnUiThread
                         if (newer) {
-                            Toast.makeText(this, "Update v$tag available! Opening release…", Toast.LENGTH_LONG).show()
-                            try {
-                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeApkUrl ?: safeHtmlUrl)).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                })
-                            } catch (_: Exception) {}
+                            showUpdateAvailableModal(tag, apkSizeMb, notes, safeApkUrl, expectedSha256, safeHtmlUrl)
                         } else {
                             Toast.makeText(this, "You're up to date (v$currentVer)", Toast.LENGTH_SHORT).show()
                         }
@@ -1414,6 +1468,148 @@ class SettingsActivity : Activity() {
                 }
             } catch (_: Exception) {
                 runOnUiThread { Toast.makeText(this, "No internet connection for update check", Toast.LENGTH_SHORT).show() }
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun showUpdateAvailableModal(
+        tag: String,
+        sizeMb: String,
+        notes: String,
+        apkUrl: String?,
+        expectedSha256: String?,
+        htmlUrl: String
+    ) {
+        val statusView = TextView(this).apply {
+            text = if (sizeMb.isNotEmpty()) "Release v$tag ($sizeMb) is ready to install." else "Release v$tag is ready to install."
+            textSize = sp(12f); typeface = uiFontBold; setTextColor(Color.WHITE)
+            setPadding(u(2), 0, u(2), u(6))
+        }
+        val notesView = TextView(this).apply {
+            text = if (notes.isNotBlank()) notes else "Signed release build from GitHub Releases."
+            textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
+            maxLines = 5
+            setPadding(u(2), 0, u(2), u(10))
+        }
+        showSettingsModal("Update Available — v$tag", { inner ->
+            inner.addView(statusView)
+            inner.addView(notesView)
+            if (apkUrl != null) {
+                addActionRow(inner, R.drawable.ic_download, "#10B981", "Download & Install", "Verifies SHA-256 checksum before installing", "Install") {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                        Toast.makeText(this, "Allow 'Install unknown apps' for Glass TvOs, then retry", Toast.LENGTH_LONG).show()
+                        try {
+                            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            })
+                        } catch (_: Exception) {}
+                        return@addActionRow
+                    }
+                    statusView.text = "Downloading v$tag… 0%"
+                    downloadAndInstallUpdate(apkUrl, expectedSha256, tag, statusView)
+                }
+            }
+            addActionRow(inner, R.drawable.ic_external, "#38BDF8", "Open Release Page", "View full changelog in browser", "Open") {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(htmlUrl)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+                } catch (_: Exception) {}
+            }
+            addActionRow(inner, R.drawable.ic_close, "#64748B", "Later", "", "Close") { hideSettingsModal() }
+        })
+    }
+
+    private fun downloadAndInstallUpdate(apkUrl: String, expectedSha256: String?, tag: String, statusView: TextView) {
+        thread(isDaemon = true) {
+            var conn: HttpURLConnection? = null
+            val otaDir = File(cacheDir, "ota").apply { mkdirs() }
+            val tmpFile = File(otaDir, "update.apk.tmp")
+            val apkFile = File(otaDir, "update.apk")
+            try {
+                // GitHub Releases serves a 302 redirect to release-assets.githubusercontent.com (HTTPS).
+                var target = apkUrl
+                var hops = 0
+                while (hops < 4) {
+                    if (!target.startsWith("https://")) throw SecurityException("HTTPS required")
+                    conn = (URL(target).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 8000
+                        readTimeout = 15000
+                        instanceFollowRedirects = false
+                        setRequestProperty("User-Agent", "GlassTvOs/${installedVersionName()}")
+                    }
+                    val code = conn.responseCode
+                    if (code in 301..308) {
+                        val next = conn.getHeaderField("Location").orEmpty()
+                        conn.disconnect()
+                        target = next
+                        hops++
+                        continue
+                    }
+                    break
+                }
+                val activeConn = conn ?: throw Exception("Connection failed")
+                if (activeConn.responseCode != 200) throw Exception("HTTP ${activeConn.responseCode}")
+                val total = activeConn.contentLengthLong
+                val maxBytes = 40L * 1024L * 1024L
+                if (total > maxBytes) throw Exception("APK exceeds 40 MB limit")
+
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                var readTotal = 0L
+                var lastPct = -1
+                activeConn.inputStream.use { input ->
+                    tmpFile.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            readTotal += n
+                            if (readTotal > maxBytes) throw Exception("APK exceeds 40 MB limit")
+                            out.write(buf, 0, n)
+                            digest.update(buf, 0, n)
+                            if (total > 0L) {
+                                val pct = ((readTotal * 100L) / total).toInt().coerceIn(0, 100)
+                                if (pct >= lastPct + 5 || pct == 100) {
+                                    lastPct = pct
+                                    runOnUiThread {
+                                        if (!isDestroyed && !isFinishing) statusView.text = "Downloading v$tag… $pct%"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                if (expectedSha256 != null && actualSha != expectedSha256) {
+                    tmpFile.delete()
+                    throw SecurityException("SHA-256 checksum mismatch")
+                }
+                if (apkFile.exists()) apkFile.delete()
+                if (!tmpFile.renameTo(apkFile)) {
+                    tmpFile.copyTo(apkFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                runOnUiThread {
+                    if (isDestroyed || isFinishing) return@runOnUiThread
+                    statusView.text = if (expectedSha256 != null) "Verified SHA-256! Launching installer…" else "Launching installer…"
+                    val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    } catch (_: Exception) {
+                        Toast.makeText(this, "Could not open package installer", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: Exception) {
+                try { tmpFile.delete() } catch (_: Exception) {}
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing) {
+                        statusView.text = "Update failed: ${e.message ?: "network error"}"
+                        Toast.makeText(this, "OTA failed — try Open Release Page", Toast.LENGTH_LONG).show()
+                    }
+                }
             } finally {
                 try { conn?.disconnect() } catch (_: Exception) {}
             }

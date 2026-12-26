@@ -54,4 +54,5 @@ object NativeBridge {
     external fun nativeSetAppRule(handle: Long, pkg: String, autoNight: Boolean, warnNoVpn: Boolean, dailyLimitMinutes: Int)
     external fun nativeSetRemoteHostEnabled(handle: Long, enabled: Boolean)
     external fun nativeGetRemoteToken(handle: Long): String
+    external fun nativeSetProfilePin(handle: Long, profileId: String, newPin: String): Boolean
 }
