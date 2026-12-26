@@ -39,10 +39,10 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Glass TvOs v2.2.0 — Full-screen tvOS 26–style two-pane Settings app.
- * Features live Wallpaper Gallery Picker (5 procedural backdrops + custom upload),
- * Dock Icon Shape, Drawer Columns / Card Size / Uniform Tiles (fixes mismatched TV banners),
- * Glass Opacity & Corner Radius sliders, Dock App Picker & Reorder, and OTA update check.
+ * Glass TvOs v2.3.0 — Full-screen tvOS 26–style two-pane Settings app.
+ * True neutral frosted glass over active wallpaper (zero purple tint), exact focus/scroll preservation
+ * on every click & reorder, corner brand/badge toggles, Home Assistant webhook, Dashboard Widgets,
+ * Kids Curfew hour picker, Wallpaper Gallery, Dock Shape, Uniform Tiles, and Dock App Picker.
  */
 class SettingsActivity : Activity() {
 
@@ -64,7 +64,11 @@ class SettingsActivity : Activity() {
     private lateinit var contentSubtitle: TextView
     private lateinit var headerBadge: TextView
     private val sidebarRowViews = mutableListOf<LinearLayout>()
+    private val focusableByKey = mutableMapOf<String, View>()
     private var firstContentRow: View? = null
+    private var lastContentFocusKey: String? = null
+    private var settingsModalBackdrop: FrameLayout? = null
+    private var settingsModalPanel: LinearLayout? = null
 
     private val configFile: File by lazy { File(filesDir, "glass_tvos_config.json") }
     private val appsCacheFile: File by lazy { File(filesDir, "installed_apps.json") }
@@ -219,22 +223,22 @@ class SettingsActivity : Activity() {
             val resId = GlassUi.wallpaperResForPreset(preset)
             val customWp = File(filesDir, "custom_wallpaper.png")
             val blurred = if (preset == "custom" && customWp.exists()) {
-                GlassUi.loadBlurredFile(customWp, radius = 16)
-                    ?: GlassUi.loadBlurredResource(this, resId, radius = 16)
+                GlassUi.loadBlurredFile(customWp, radius = 8)
+                    ?: GlassUi.loadBlurredResource(this, resId, radius = 8)
             } else {
-                GlassUi.loadBlurredResource(this, resId, radius = 16)
+                GlassUi.loadBlurredResource(this, resId, radius = 8)
             }
             if (blurred != null) runOnUiThread {
                 if (!isDestroyed && !isFinishing) {
                     bg.setImageBitmap(blurred)
-                    bg.animate().alpha(0.78f).setDuration(220).start()
+                    bg.animate().alpha(0.94f).setDuration(220).start()
                 }
             }
         }
     }
 
     private fun buildLayout() {
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#04070F")) }
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#060709")) }
 
         val bg = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -244,11 +248,11 @@ class SettingsActivity : Activity() {
         root.addView(bg, FrameLayout.LayoutParams(-1, -1))
         reloadBackdrop(settingsObj().optString("wallpaper_preset", "obsidian_wave"))
 
-        // Deep tvOS Settings atmospheric scrim for strong 4.5:1+ readability
+        // Light neutral smoked veil so the actual wallpaper colors & curves shine through Settings
         root.addView(View(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.parseColor("#C2050914"), Color.parseColor("#D603060E"))
+                intArrayOf(Color.parseColor("#4206080B"), Color.parseColor("#58040507"))
             )
         }, FrameLayout.LayoutParams(-1, -1))
 
@@ -259,10 +263,10 @@ class SettingsActivity : Activity() {
             clipToPadding = false
         }
 
-        // ---- Left Pane: Distinct tvOS Settings Category Sidebar ----
+        // ---- Left Pane: Neutral Smoked Frosted Glass Sidebar ----
         val sidebarPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GlassUi.glassPanel(this@SettingsActivity, 0.56f, 0.24f, 24f, "#0B1120")
+            background = GlassUi.glassPanel(this@SettingsActivity, 0.46f, 0.24f, 24f, "#121418")
             setPadding(u(14), u(16), u(14), u(14))
             elevation = u(10).toFloat()
         }
@@ -285,7 +289,7 @@ class SettingsActivity : Activity() {
             setOnFocusChangeListener { v, hasFocus ->
                 v.background = if (hasFocus) GlassUi.solidRounded(this@SettingsActivity, Color.WHITE, 17f)
                 else GlassUi.glassPanel(this@SettingsActivity, 0.22f, 0.24f, 17f, "#FFFFFF")
-                bIcon.drawable?.mutate()?.setTint(if (hasFocus) Color.parseColor("#0B1120") else Color.WHITE)
+                bIcon.drawable?.mutate()?.setTint(if (hasFocus) Color.parseColor("#111318") else Color.WHITE)
             }
         }
         val titleCol = LinearLayout(this).apply {
@@ -297,7 +301,7 @@ class SettingsActivity : Activity() {
             text = "Settings"; textSize = sp(19f); typeface = uiFontBold; setTextColor(Color.WHITE)
         })
         titleCol.addView(TextView(this).apply {
-            text = "Glass TvOs v2.2.0"; textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
+            text = "Glass TvOs v2.3.0"; textSize = sp(10.5f); typeface = uiFont; setTextColor(Color.parseColor("#C7CBD1"))
         })
         header.addView(backBtn)
         header.addView(titleCol)
@@ -330,18 +334,18 @@ class SettingsActivity : Activity() {
             setOnFocusChangeListener { v, hasFocus ->
                 v.background = if (hasFocus) GlassUi.solidRounded(this@SettingsActivity, Color.WHITE, 13f)
                 else GlassUi.glassPanel(this@SettingsActivity, 0.28f, 0.42f, 13f, accentHex())
-                tx.setTextColor(if (hasFocus) Color.parseColor("#0B1120") else Color.WHITE)
-                ic.drawable?.mutate()?.setTint(if (hasFocus) Color.parseColor("#0B1120") else Color.WHITE)
+                tx.setTextColor(if (hasFocus) Color.parseColor("#111318") else Color.WHITE)
+                ic.drawable?.mutate()?.setTint(if (hasFocus) Color.parseColor("#111318") else Color.WHITE)
             }
         }
         sidebarPanel.addView(mainOsBtn)
 
         body.addView(sidebarPanel, LinearLayout.LayoutParams(u(264), -1))
 
-        // ---- Right Pane: Grouped Inset tvOS Settings Sheet ----
+        // ---- Right Pane: Neutral Frosted Grouped Inset tvOS Settings Sheet ----
         val rightPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GlassUi.glassPanel(this@SettingsActivity, 0.44f, 0.22f, 24f, "#080E1C")
+            background = GlassUi.glassPanel(this@SettingsActivity, 0.36f, 0.22f, 24f, "#101216")
             setPadding(u(22), u(18), u(22), u(14))
             layoutParams = LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = u(16) }
         }
@@ -359,7 +363,7 @@ class SettingsActivity : Activity() {
             textSize = sp(22f); typeface = uiFontBold; setTextColor(Color.WHITE)
         }
         contentSubtitle = TextView(this).apply {
-            textSize = sp(12f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
+            textSize = sp(12f); typeface = uiFont; setTextColor(Color.parseColor("#C7CBD1"))
             setPadding(0, u(2), 0, 0)
         }
         rightTitleCol.addView(contentTitle)
@@ -390,8 +394,54 @@ class SettingsActivity : Activity() {
 
         body.addView(rightPanel)
         root.addView(body, FrameLayout.LayoutParams(-1, -1))
+
+        // Reusable inline Glass Modal inside Settings (Webhook & Dashboard Widget inputs)
+        val mBackdrop = FrameLayout(this).apply {
+            visibility = View.GONE
+            alpha = 0f
+            setBackgroundColor(Color.parseColor("#6605070B"))
+            isClickable = true
+            setOnClickListener { hideSettingsModal() }
+        }
+        val mPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GlassUi.glassPanel(this@SettingsActivity, 0.72f, 0.28f, 22f, "#14171D")
+            setPadding(u(22), u(20), u(22), u(20))
+            isClickable = true
+            elevation = u(24).toFloat()
+        }
+        mBackdrop.addView(mPanel, FrameLayout.LayoutParams(u(420), -2, Gravity.CENTER))
+        settingsModalBackdrop = mBackdrop
+        settingsModalPanel = mPanel
+        root.addView(mBackdrop, FrameLayout.LayoutParams(-1, -1))
+
         setContentView(root)
         enableImmersiveFullscreen()
+    }
+
+    private fun showSettingsModal(title: String, buildContent: (LinearLayout) -> Unit, initialFocus: View? = null) {
+        val bd = settingsModalBackdrop ?: return
+        val panel = settingsModalPanel ?: return
+        panel.removeAllViews()
+        panel.addView(TextView(this).apply {
+            text = title; textSize = sp(17f); typeface = uiFontBold; setTextColor(Color.WHITE)
+            setPadding(0, 0, 0, u(12))
+        })
+        val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        buildContent(inner)
+        panel.addView(inner)
+        bd.visibility = View.VISIBLE
+        bd.animate().alpha(1f).setDuration(140).start()
+        panel.post { (initialFocus ?: inner.getChildAt(0))?.requestFocus() }
+    }
+
+    private fun hideSettingsModal() {
+        val bd = settingsModalBackdrop ?: return
+        bd.animate().alpha(0f).setDuration(110).withEndAction {
+            bd.visibility = View.GONE
+            val target = lastContentFocusKey?.let { focusableByKey[it] } ?: firstContentRow
+            target?.requestFocus()
+        }.start()
     }
 
     private fun renderSidebar() {
@@ -463,8 +513,8 @@ class SettingsActivity : Activity() {
                     }
                     v.background = focusBg
                     label.typeface = uiFontBold
-                    label.setTextColor(Color.parseColor("#0B1120"))
-                    chev.drawable?.mutate()?.setTint(Color.parseColor("#0B1120"))
+                    label.setTextColor(Color.parseColor("#111318"))
+                    chev.drawable?.mutate()?.setTint(Color.parseColor("#111318"))
                 } else {
                     applySidebarRowIdle(idx, v, label, chev)
                 }
@@ -496,10 +546,18 @@ class SettingsActivity : Activity() {
         chev.drawable?.mutate()?.setTint(if (isSel) Color.WHITE else Color.argb(90, 255, 255, 255))
     }
 
-    private fun renderContent() {
+    private fun rerenderPreservingFocus(targetKey: String? = lastContentFocusKey) {
+        val prevY = contentScroll.scrollY
+        renderContent(preserveFocusKey = targetKey, preserveScrollY = prevY)
+    }
+
+    private fun renderContent(preserveFocusKey: String? = null, preserveScrollY: Int = 0) {
         contentList.removeAllViews()
+        focusableByKey.clear()
         firstContentRow = null
-        contentScroll.scrollTo(0, 0)
+        if (preserveFocusKey == null) {
+            contentScroll.scrollTo(0, 0)
+        }
         val cat = categories[selectedCategory]
         val accent = accentColor()
         val settings = settingsObj()
@@ -530,7 +588,7 @@ class SettingsActivity : Activity() {
                 addWallpaperGallerySection(settings)
                 addSection("GLASS & LIGHTING") { group ->
                     addActionRow(group, R.drawable.ic_palette, "#6366F1", "Cycle Theme Preset", "Liquid Glass, Cinema, Minimal, Aurora, Rose, Emerald & more", themeName) {
-                        NativeBridge.nativeCycleTheme(nativeHandle); saveConfig(); refreshState(); renderSidebar(); renderContent()
+                        NativeBridge.nativeCycleTheme(nativeHandle); saveConfig(); refreshState(); renderSidebar(); rerenderPreservingFocus("action:Cycle Theme Preset")
                     }
                     addGlassOpacityRow(group, settings)
                     addCornerRadiusRow(group, settings)
@@ -538,6 +596,14 @@ class SettingsActivity : Activity() {
                     addToggleRow(group, R.drawable.ic_moon, "#818CF8", "Night Warm Tint", "Warm amber overlay for late-night viewing", "night_mode_enabled", settings)
                     addToggleRow(group, R.drawable.ic_sun, "#F59E0B", "Auto Day / Night", "Enable warm tint automatically from 9 PM – 6 AM", "auto_day_night", settings)
                     addToggleRow(group, R.drawable.ic_sparkles, "#0EA5E9", "Ambient Glow Halo", "Soft accent radial halo behind the clock", "ambient_glow_enabled", settings)
+                    val customFont = File(filesDir, "custom_uploaded.ttf")
+                    if (customFont.exists()) {
+                        addActionRow(group, R.drawable.ic_edit, "#F43F5E", "Reset Custom Font", "Revert back to built-in Glass TvOs typography", "Reset") {
+                            try { customFont.delete() } catch (_: Exception) {}
+                            Toast.makeText(this, "Font reset — restart or return Home to apply", Toast.LENGTH_SHORT).show()
+                            rerenderPreservingFocus("action:Cycle Theme Preset")
+                        }
+                    }
                 }
                 addSection("MOTION & INTERACTION") { group ->
                     addToggleRow(group, R.drawable.ic_sparkles, "#A855F7", "Dynamic Focus Glow", "Crossfade ambient color to match focused app icon", "dynamic_focus_glow", settings)
@@ -553,7 +619,7 @@ class SettingsActivity : Activity() {
                 val previewContainer = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER_HORIZONTAL
-                    background = GlassUi.glassPanel(this@SettingsActivity, 0.36f, 0.24f, 20f, "#0B1222")
+                    background = GlassUi.glassPanel(this@SettingsActivity, 0.34f, 0.24f, 20f, "#121418")
                     setPadding(u(16), u(14), u(16), u(14))
                     layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(10) }
                 }
@@ -566,7 +632,7 @@ class SettingsActivity : Activity() {
                     addActionRow(group, R.drawable.ic_display, "#8B5CF6", "Dock Icon Shape", "Switch between Squircle, Circle & Rounded Square icons", curShape.replaceFirstChar { it.uppercase(Locale.getDefault()) }) {
                         val next = when (curShape) { "squircle" -> "circle"; "circle" -> "square"; else -> "squircle" }
                         NativeBridge.nativeSetDockIconShape(nativeHandle, next)
-                        saveConfig(); refreshState(); renderContent()
+                        saveConfig(); refreshState(); rerenderPreservingFocus("action:Dock Icon Shape")
                     }
                     addToggleRow(group, R.drawable.ic_home, "#0EA5E9", "Floating Glass Dock", "Show the bottom pinned favorite apps dock on Home", "show_dock", settings)
                     addToggleRow(group, R.drawable.ic_sparkles, "#F59E0B", "Show Dock App Tooltip", "Display app name pill above the focused dock icon", "show_dock_tooltip", settings)
@@ -583,19 +649,21 @@ class SettingsActivity : Activity() {
                     ) {
                         val next = if (cardStyle == "uniform_tile") "banner" else "uniform_tile"
                         NativeBridge.nativeSetDrawerCardStyle(nativeHandle, next)
-                        saveConfig(); refreshState(); renderContent()
+                        saveConfig(); refreshState(); rerenderPreservingFocus("action:Drawer Card Style")
                     }
                     val curCols = settings.optInt("drawer_columns", 4).coerceIn(3, 6)
                     addActionRow(group, R.drawable.ic_sliders, "#0EA5E9", "Drawer Grid Columns", "Number of apps per row in App Drawer (3–6)", "$curCols cols") {
                         val next = if (curCols >= 6) 3 else curCols + 1
                         NativeBridge.nativeSetDrawerColumns(nativeHandle, next)
-                        saveConfig(); refreshState(); renderContent()
+                        saveConfig(); refreshState(); rerenderPreservingFocus("action:Drawer Grid Columns")
                     }
                     addDrawerCardSizeRow(group, settings)
                     addToggleRow(group, R.drawable.ic_edit, "#A855F7", "Show App Labels", "Display app titles underneath cards in App Drawer", "show_app_labels", settings)
                 }
                 addDockAppsManagerSection()
                 addSection("STATUS & OVERLAYS") { group ->
+                    addToggleRow(group, R.drawable.ic_tv, "#6366F1", "Show Brand Logo & Name", "Show or hide the 'Glass TvOs' logo in the top-left corner", "show_brand_header", settings)
+                    addToggleRow(group, R.drawable.ic_palette, "#A855F7", "Show Theme Badge", "Display the small theme pill next to the brand name", "show_theme_badge", settings)
                     addToggleRow(group, R.drawable.ic_user, "#14B8A6", "Live Glance Strip", "Show active profile, weather, alerts, and Now Playing pill", "show_glance_strip", settings)
                     addToggleRow(group, R.drawable.ic_cloud, "#38BDF8", "Live Weather Pill", "Keyless hourly weather temperature inside Glance Strip", "show_weather_pill", settings)
                     addToggleRow(group, R.drawable.ic_memory, "#10B981", "Performance HUD", "Show live RAM and free storage overlay in top-right", "show_perf_hud", settings)
@@ -606,7 +674,7 @@ class SettingsActivity : Activity() {
                 addClockHeroPreview(clockStyle, settings.optBoolean("use_24h_clock", false))
                 addSection("CLOCK STYLE") { group ->
                     addActionRow(group, R.drawable.ic_clock, "#F59E0B", "Clock Face", "Switch between Mond, Stacked Color, and Minimal", clockName) {
-                        NativeBridge.nativeCycleClockStyle(nativeHandle); saveConfig(); refreshState(); renderContent()
+                        NativeBridge.nativeCycleClockStyle(nativeHandle); saveConfig(); refreshState(); rerenderPreservingFocus("action:Clock Face")
                     }
                     addToggleRow(group, R.drawable.ic_clock, "#0EA5E9", "Show Hero Clock", "Display large centerpiece clock on Home screen", "show_clock_widget", settings)
                     addToggleRow(group, R.drawable.ic_clock, "#6366F1", "24-Hour Format", "Display 14:30 instead of 2:30 PM", "use_24h_clock", settings)
@@ -626,7 +694,17 @@ class SettingsActivity : Activity() {
                     addToggleRow(group, R.drawable.ic_gamepad, "#8B5CF6", "Retro & Cloud Gaming Hub", "Group emulators, RetroArch, Moonlight & Steam Link", "gaming_hub_enabled", settings)
                     addToggleRow(group, R.drawable.ic_usb, "#F59E0B", "USB / Storage Auto-Prompt", "Show glass toast pill when USB drives attach", "usb_prompt_enabled", settings)
                     addToggleRow(group, R.drawable.ic_qr, "#0EA5E9", "Phone Companion Web Remote", "Host local Wi-Fi touchpad, upload & search server (:8787)", "qr_remote_enabled", settings)
+                    val webhook = settings.optString("home_assistant_webhook", "")
+                    addActionRow(
+                        group, R.drawable.ic_sparkles, "#38BDF8",
+                        "Home Assistant Webhook",
+                        if (webhook.isBlank()) "POST scene trigger when turning on Night Tint" else webhook,
+                        if (webhook.isBlank()) "Set URL" else "Edit"
+                    ) {
+                        showWebhookModal(webhook)
+                    }
                 }
+                addWidgetsManagerSection()
                 addSection("PERMISSIONS") { group ->
                     addActionRow(group, R.drawable.ic_accessibility, "#10B981", "Home Button Remap Service", "Override Google TV / Fire OS Home button without stock flash", "Enable") {
                         GlassUi.openSystemAction(this, Settings.ACTION_ACCESSIBILITY_SETTINGS)
@@ -639,6 +717,12 @@ class SettingsActivity : Activity() {
             "profiles" -> {
                 addSection("FAMILY & ACCESSIBILITY") { group ->
                     addToggleRow(group, R.drawable.ic_shield, "#EC4899", "Kids Bedtime Curfew", "Limit media apps after curfew hour", "kids_curfew_enabled", settings)
+                    val curfewHr = settings.optInt("kids_curfew_hour", 21).coerceIn(17, 23)
+                    addActionRow(group, R.drawable.ic_clock, "#F43F5E", "Curfew Start Hour", "Daily bedtime lock hour for Kids profile (17:00–23:00)", "$curfewHr:00") {
+                        val next = if (curfewHr >= 23) 17 else curfewHr + 1
+                        NativeBridge.nativeSetKidsCurfewHour(nativeHandle, next)
+                        saveConfig(); refreshState(); rerenderPreservingFocus("action:Curfew Start Hour")
+                    }
                     addToggleRow(group, R.drawable.ic_accessibility, "#0EA5E9", "Senior High-Contrast Mode", "Larger dock icons, bold banner titles & stronger spacing", "senior_high_contrast", settings)
                     addToggleRow(group, R.drawable.ic_wifi, "#F59E0B", "Party / Guest Mode", "Lock personal apps and settings for visitors", "party_guest_mode", settings)
                 }
@@ -646,7 +730,7 @@ class SettingsActivity : Activity() {
                     addActionRow(group, R.drawable.ic_shield, "#10B981", "Reset Safe Mode", "Tip: hold BACK for 2.5s on Home if a custom theme/font breaks", "Reset") {
                         if (nativeHandle != 0L) {
                             NativeBridge.nativeResetSafeMode(nativeHandle)
-                            saveConfig(); refreshState(); renderSidebar(); renderContent()
+                            saveConfig(); refreshState(); renderSidebar(); rerenderPreservingFocus("action:Reset Safe Mode")
                             Toast.makeText(this, "Reset to Minimal Safe Mode", Toast.LENGTH_SHORT).show()
                         }
                     }
@@ -697,7 +781,7 @@ class SettingsActivity : Activity() {
                     addActionRow(group, R.drawable.ic_globe, "#0EA5E9", "UI Language", "Cycle English, Hindi, Spanish & Tamil", langName) {
                         if (nativeHandle != 0L) {
                             NativeBridge.nativeCycleLanguage(nativeHandle)
-                            saveConfig(); refreshState(); renderContent()
+                            saveConfig(); refreshState(); rerenderPreservingFocus("action:UI Language")
                         }
                     }
                     addActionRow(group, R.drawable.ic_download, "#10B981", "Backup Config to Downloads", "Export settings, dock order, pins & labels to shared storage", "Backup") {
@@ -717,11 +801,96 @@ class SettingsActivity : Activity() {
                     addActionRow(group, R.drawable.ic_sync, "#0EA5E9", "Check for Updates", "Query GitHub Releases for newer signed APK builds", "Check") {
                         checkForUpdates()
                     }
-                    addActionRow(group, R.drawable.ic_check, "#14B8A6", "Version", "Rust Core + Liquid Glass Android TV Launcher", "v2.2.0") {}
+                    addActionRow(group, R.drawable.ic_check, "#14B8A6", "Version", "Rust Core + Liquid Glass Android TV Launcher", "v2.3.0") {}
                     addActionRow(group, R.drawable.ic_shield, "#64748B", "Architecture", "Pure Rust core (.so) + Native Kotlin TV UI", "Release") {}
                 }
             }
         }
+
+        if (preserveFocusKey != null) {
+            contentScroll.post {
+                contentScroll.scrollTo(0, preserveScrollY)
+                focusableByKey[preserveFocusKey]?.requestFocus()
+            }
+        }
+    }
+
+    private fun showWebhookModal(currentUrl: String) {
+        val input = android.widget.EditText(this).apply {
+            hint = "http://homeassistant.local:8123/api/webhook/..."
+            setText(currentUrl)
+            setSingleLine()
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#9CA3AF"))
+            textSize = sp(12.5f)
+            background = GlassUi.glassPanel(this@SettingsActivity, 0.16f, 0.28f, 12f, "#FFFFFF")
+            setPadding(u(12), u(10), u(12), u(10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(10) }
+        }
+        showSettingsModal("Home Assistant Webhook", { inner ->
+            inner.addView(input)
+            addActionRow(inner, R.drawable.ic_check, "#10B981", "Save Webhook URL", "Blank disables smart home trigger", "Save") {
+                if (nativeHandle != 0L) {
+                    NativeBridge.nativeSetHomeAssistantWebhook(nativeHandle, input.text.toString().trim())
+                    saveConfig(); refreshState(); hideSettingsModal(); rerenderPreservingFocus("action:Home Assistant Webhook")
+                }
+            }
+            addActionRow(inner, R.drawable.ic_close, "#64748B", "Cancel", "", "Close") { hideSettingsModal() }
+        }, input)
+    }
+
+    private fun addWidgetsManagerSection() {
+        val widgets = state.optJSONArray("widgets") ?: JSONArray()
+        addSection("CUSTOM DASHBOARD WIDGETS") { group ->
+            addActionRow(group, R.drawable.ic_sparkles, "#38BDF8", "Add Dashboard Widget", "Pin custom status pills (Server, NAS, Sports) to Home", "Add") {
+                showAddWidgetModal()
+            }
+            for (i in 0 until widgets.length()) {
+                val w = widgets.optJSONObject(i) ?: continue
+                val id = w.optString("id")
+                val title = w.optString("title")
+                val value = w.optString("value")
+                addActionRow(group, R.drawable.ic_check, w.optString("accent_hex", "#38BDF8"), "$title: $value", "Press OK to remove widget from Home", "Remove") {
+                    if (nativeHandle != 0L) {
+                        NativeBridge.nativeRemoveWidget(nativeHandle, id)
+                        saveConfig(); refreshState(); rerenderPreservingFocus("action:Add Dashboard Widget")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showAddWidgetModal() {
+        val titleIn = android.widget.EditText(this).apply {
+            hint = "Title (e.g. NAS or Server)"
+            setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#9CA3AF"))
+            textSize = sp(12.5f)
+            background = GlassUi.glassPanel(this@SettingsActivity, 0.16f, 0.28f, 12f, "#FFFFFF")
+            setPadding(u(12), u(10), u(12), u(10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(8) }
+        }
+        val valIn = android.widget.EditText(this).apply {
+            hint = "Value (e.g. Online or 84% Free)"
+            setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(Color.parseColor("#9CA3AF"))
+            textSize = sp(12.5f)
+            background = GlassUi.glassPanel(this@SettingsActivity, 0.16f, 0.28f, 12f, "#FFFFFF")
+            setPadding(u(12), u(10), u(12), u(10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(10) }
+        }
+        showSettingsModal("Add Dashboard Widget", { inner ->
+            inner.addView(titleIn)
+            inner.addView(valIn)
+            addActionRow(inner, R.drawable.ic_check, "#10B981", "Save Widget", "Appears cleanly below Top Bar on Home", "Add") {
+                val t = titleIn.text.toString().trim()
+                val v = valIn.text.toString().trim()
+                if (t.isNotEmpty() && nativeHandle != 0L) {
+                    val id = t.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "_").take(24)
+                    NativeBridge.nativeAddWidget(nativeHandle, id, t, v, accentHex())
+                    saveConfig(); refreshState(); hideSettingsModal(); rerenderPreservingFocus("action:Add Dashboard Widget")
+                }
+            }
+            addActionRow(inner, R.drawable.ic_close, "#64748B", "Cancel", "", "Close") { hideSettingsModal() }
+        }, titleIn)
     }
 
     /** Creates an authentic tvOS grouped rounded glass card container with section header above. */
@@ -814,17 +983,18 @@ class SettingsActivity : Activity() {
                 isFocusable = true
                 isClickable = true
                 if (isMatch) {
-                    addView(GlassUi.tintedIcon(this@SettingsActivity, R.drawable.ic_check, Color.parseColor("#0B1120"), 14).apply {
+                    addView(GlassUi.tintedIcon(this@SettingsActivity, R.drawable.ic_check, Color.parseColor("#111318"), 14).apply {
                         (layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER
                     })
                 }
                 setOnClickListener {
                     if (nativeHandle != 0L) {
                         NativeBridge.nativeSetThemeByName(nativeHandle, key)
-                        saveConfig(); refreshState(); renderSidebar(); renderContent()
+                        saveConfig(); refreshState(); renderSidebar(); rerenderPreservingFocus("theme:$key")
                     }
                 }
                 setOnFocusChangeListener { v, hasFocus ->
+                    if (hasFocus) lastContentFocusKey = "theme:$key"
                     v.animate().cancel()
                     v.animate().scaleX(if (hasFocus) 1.18f else 1f).scaleY(if (hasFocus) 1.18f else 1f).setDuration(120).start()
                     v.background = GlassUi.solidRounded(
@@ -837,6 +1007,7 @@ class SettingsActivity : Activity() {
                 }
                 layoutParams = LinearLayout.LayoutParams(u(28), u(28)).apply { marginEnd = u(8) }
             }
+            focusableByKey["theme:$key"] = swatch
             swatchRow.addView(swatch)
         }
         card.addView(swatchRow)
@@ -891,7 +1062,7 @@ class SettingsActivity : Activity() {
                 GlassUi.roundedOutline(this, thumbFrame, 8f)
                 val iv = ImageView(this).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
-                    setBackgroundColor(Color.parseColor("#0B1120"))
+                    setBackgroundColor(Color.parseColor("#121418"))
                 }
                 val cached = wpThumbCache[key]
                 if (cached != null) {
@@ -914,7 +1085,7 @@ class SettingsActivity : Activity() {
                 if (isSelected) {
                     val checkBadge = FrameLayout(this).apply {
                         background = GlassUi.solidRounded(this@SettingsActivity, accent, 8f)
-                        addView(GlassUi.tintedIcon(this@SettingsActivity, R.drawable.ic_check, Color.parseColor("#0B1120"), 10).apply {
+                        addView(GlassUi.tintedIcon(this@SettingsActivity, R.drawable.ic_check, Color.parseColor("#111318"), 10).apply {
                             (layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER
                         })
                     }
@@ -925,7 +1096,7 @@ class SettingsActivity : Activity() {
                 val lbl = TextView(this).apply {
                     text = label; textSize = sp(10f)
                     typeface = if (isSelected) uiFontBold else uiFont
-                    setTextColor(if (isSelected) Color.WHITE else Color.parseColor("#B8C7DC"))
+                    setTextColor(if (isSelected) Color.WHITE else Color.parseColor("#C7CBD1"))
                     gravity = Gravity.CENTER
                     setPadding(0, u(4), 0, 0)
                     maxLines = 1
@@ -935,11 +1106,12 @@ class SettingsActivity : Activity() {
                 tile.setOnClickListener {
                     if (nativeHandle != 0L) {
                         NativeBridge.nativeSetWallpaperPreset(nativeHandle, key)
-                        saveConfig(); refreshState(); reloadBackdrop(key); renderContent()
+                        saveConfig(); refreshState(); reloadBackdrop(key); rerenderPreservingFocus("wp:$key")
                         Toast.makeText(this, "Wallpaper set to $label", Toast.LENGTH_SHORT).show()
                     }
                 }
                 tile.setOnFocusChangeListener { v, hasFocus ->
+                    if (hasFocus) lastContentFocusKey = "wp:$key"
                     v.animate().cancel()
                     v.animate().scaleX(if (hasFocus) 1.07f else 1f).scaleY(if (hasFocus) 1.07f else 1f).setDuration(110).start()
                     v.background = GlassUi.solidRounded(
@@ -950,13 +1122,14 @@ class SettingsActivity : Activity() {
                         if (hasFocus) 2.2f else 1.8f
                     )
                 }
+                focusableByKey["wp:$key"] = tile
                 row.addView(tile)
             }
             holder.addView(row)
             if (hasCustom) {
                 addActionRow(group, R.drawable.ic_upload, "#34D399", "Use Custom Uploaded Wallpaper", "Uploaded from Phone QR Remote (:8787)", if (activePreset == "custom") "Active" else "Apply") {
                     NativeBridge.nativeSetWallpaperPreset(nativeHandle, "custom")
-                    saveConfig(); refreshState(); reloadBackdrop("custom"); renderContent()
+                    saveConfig(); refreshState(); reloadBackdrop("custom"); rerenderPreservingFocus("action:Use Custom Uploaded Wallpaper")
                 }
             }
             holder.addView(TextView(this).apply {
@@ -1077,20 +1250,21 @@ class SettingsActivity : Activity() {
                 addActionRow(group, R.drawable.ic_home, "#0EA5E9", "#${i + 1}  $label", "Press OK to unpin · Left/Right D-pad moves order on Dock", "Pinned") {
                     if (nativeHandle != 0L) {
                         NativeBridge.nativeTogglePinApp(nativeHandle, pkg)
-                        saveConfig(); refreshState(); renderContent()
+                        saveConfig(); refreshState(); rerenderPreservingFocus("dock_pin:$pkg")
                     }
                 }
                 val addedRow = group.getChildAt(group.childCount - 1)
+                if (addedRow != null) focusableByKey["dock_pin:$pkg"] = addedRow
                 addedRow?.setOnKeyListener { _, keyCode, event ->
                     if (event.action == KeyEvent.ACTION_DOWN) when (keyCode) {
                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
                             if (nativeHandle != 0L && NativeBridge.nativeMoveDockApp(nativeHandle, pkg, 1)) {
-                                saveConfig(); refreshState(); renderContent(); true
+                                saveConfig(); refreshState(); rerenderPreservingFocus("dock_pin:$pkg"); true
                             } else false
                         }
                         KeyEvent.KEYCODE_DPAD_LEFT -> {
                             if (i > 0 && nativeHandle != 0L && NativeBridge.nativeMoveDockApp(nativeHandle, pkg, -1)) {
-                                saveConfig(); refreshState(); renderContent(); true
+                                saveConfig(); refreshState(); rerenderPreservingFocus("dock_pin:$pkg"); true
                             } else {
                                 sidebarRowViews.getOrNull(selectedCategory)?.requestFocus(); true
                             }
@@ -1113,7 +1287,7 @@ class SettingsActivity : Activity() {
                             Toast.makeText(this, "Dock holds up to 6 pinned apps — unpin one first", Toast.LENGTH_SHORT).show()
                         } else {
                             NativeBridge.nativeTogglePinApp(nativeHandle, pkg)
-                            saveConfig(); refreshState(); renderContent()
+                            saveConfig(); refreshState(); rerenderPreservingFocus("dock_pin:$pkg")
                         }
                     }
                 }
@@ -1144,7 +1318,7 @@ class SettingsActivity : Activity() {
                     addActionRow(group, R.drawable.ic_lock, "#F43F5E", label, pkg, "Unhide") {
                         if (nativeHandle != 0L) {
                             NativeBridge.nativeToggleHideApp(nativeHandle, pkg)
-                            saveConfig(); refreshState(); renderContent()
+                            saveConfig(); refreshState(); rerenderPreservingFocus("action:No Hidden Apps")
                             Toast.makeText(this, "Restored $label to App Drawer", Toast.LENGTH_SHORT).show()
                         }
                     }
@@ -1176,7 +1350,7 @@ class SettingsActivity : Activity() {
 
     /** Queries GitHub Releases API for newer Glass TvOs signed builds. */
     private fun checkForUpdates() {
-        val currentVer = "2.2.0"
+        val currentVer = "2.3.0"
         Toast.makeText(this, "Checking GitHub Releases…", Toast.LENGTH_SHORT).show()
         thread(isDaemon = true) {
             var conn: HttpURLConnection? = null
@@ -1244,7 +1418,7 @@ class SettingsActivity : Activity() {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = GlassUi.glassPanel(this@SettingsActivity, 0.42f, 0.24f, 20f, "#0B1222")
+            background = GlassUi.glassPanel(this@SettingsActivity, 0.42f, 0.24f, 20f, "#121418")
             setPadding(u(20), u(16), u(20), u(16))
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(10) }
         }
@@ -1274,7 +1448,7 @@ class SettingsActivity : Activity() {
 
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = GlassUi.glassPanel(this@SettingsActivity, 0.28f, 0.24f, 18f, "#0B1222")
+            background = GlassUi.glassPanel(this@SettingsActivity, 0.28f, 0.24f, 18f, "#121418")
             setPadding(u(14), u(12), u(14), u(12))
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u(10) }
         }
@@ -1332,7 +1506,7 @@ class SettingsActivity : Activity() {
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = GlassUi.glassPanel(this@SettingsActivity, 0.44f, 0.30f, innerRadU + padVU, "#0B1222")
+            background = GlassUi.glassPanel(this@SettingsActivity, 0.44f, 0.30f, innerRadU + padVU, "#121418")
             setPadding(GlassUi.u(this@SettingsActivity, padHU), GlassUi.u(this@SettingsActivity, padVU), GlassUi.u(this@SettingsActivity, padHU), GlassUi.u(this@SettingsActivity, padVU))
         }
         val colors = listOf("#EF4444", "#B91C1C", "#818CF8", "#10B981", "#38BDF8")
@@ -1515,11 +1689,12 @@ class SettingsActivity : Activity() {
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END
         })
         textCol.addView(TextView(this).apply {
-            text = subtitle; textSize = sp(11.5f); typeface = uiFont; setTextColor(Color.parseColor("#B8C7DC"))
+            text = subtitle; textSize = sp(11.5f); typeface = uiFont; setTextColor(Color.parseColor("#C7CBD1"))
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END
         })
         row.addView(iconWrap)
         row.addView(textCol)
+        focusableByKey["action:$title"] = row
 
         row.setOnKeyListener { _, keyCode, event ->
             if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
@@ -1528,6 +1703,7 @@ class SettingsActivity : Activity() {
             } else false
         }
         row.setOnFocusChangeListener { v, hasFocus ->
+            if (hasFocus) lastContentFocusKey = "action:$title"
             if (!reducedMotion()) {
                 v.animate().cancel()
                 v.animate().scaleX(if (hasFocus) 1.012f else 1f).scaleY(if (hasFocus) 1.012f else 1f).setDuration(105).start()
@@ -1539,6 +1715,10 @@ class SettingsActivity : Activity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (settingsModalBackdrop?.visibility == View.VISIBLE) {
+                hideSettingsModal()
+                return true
+            }
             finish()
             return true
         }

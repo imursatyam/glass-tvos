@@ -299,6 +299,8 @@ pub struct LauncherSettings {
     pub corner_radius_scale: f32,
     pub show_dock_tooltip: bool,
     pub show_app_labels: bool,
+    pub show_brand_header: bool,
+    pub show_theme_badge: bool,
     pub language: String,
     pub home_assistant_webhook: String,
 }
@@ -345,6 +347,8 @@ impl Default for LauncherSettings {
             corner_radius_scale: 1.0,
             show_dock_tooltip: true,
             show_app_labels: true,
+            show_brand_header: true,
+            show_theme_badge: true,
             language: "en".to_string(),
             home_assistant_webhook: String::new(),
         }
@@ -504,6 +508,7 @@ pub struct EngineSnapshot {
     pub hidden_apps: Vec<AppEntry>,
     pub apps: Vec<AppEntry>,
     pub widgets: Vec<WidgetCard>,
+    pub app_rules: HashMap<String, AppRule>,
     pub all_apps_count: usize,
     pub last_action: Option<String>,
 }
@@ -1003,11 +1008,55 @@ impl GlassTvEngine {
                 s.show_app_labels = !s.show_app_labels;
                 s.show_app_labels
             }
+            "show_brand_header" => {
+                s.show_brand_header = !s.show_brand_header;
+                s.show_brand_header
+            }
+            "show_theme_badge" => {
+                s.show_theme_badge = !s.show_theme_badge;
+                s.show_theme_badge
+            }
             _ => return false,
         };
         self.last_action = Some(format!("setting:{key}={new_val}"));
         self.update_sync_snapshot();
         new_val
+    }
+
+    pub fn set_home_assistant_webhook(&mut self, url: &str) {
+        self.settings.home_assistant_webhook = url.trim().to_string();
+        self.last_action = Some("ha_webhook_updated".to_string());
+        self.update_sync_snapshot();
+    }
+
+    pub fn set_kids_curfew_hour(&mut self, hour: u8) {
+        self.settings.kids_curfew_hour = hour.clamp(17, 23);
+        self.update_sync_snapshot();
+    }
+
+    pub fn add_widget(&mut self, id: &str, title: &str, value: &str, accent_hex: &str) {
+        let tid = id.trim();
+        let t = title.trim();
+        if tid.is_empty() || t.is_empty() {
+            return;
+        }
+        let card = WidgetCard {
+            id: tid.to_string(),
+            title: t.to_string(),
+            value: value.trim().to_string(),
+            accent_hex: if accent_hex.trim().is_empty() { "#38BDF8".to_string() } else { accent_hex.trim().to_string() },
+        };
+        if let Some(existing) = self.widgets.iter_mut().find(|w| w.id == tid) {
+            *existing = card;
+        } else if self.widgets.len() < 6 {
+            self.widgets.push(card);
+        }
+        self.update_sync_snapshot();
+    }
+
+    pub fn remove_widget(&mut self, id: &str) {
+        self.widgets.retain(|w| w.id != id.trim());
+        self.update_sync_snapshot();
     }
 
     pub fn set_app_rule(&mut self, pkg: &str, rule: AppRule) {
@@ -1571,7 +1620,7 @@ impl GlassTvEngine {
         let strings = LocalizedStrings::for_lang(&self.settings.language);
 
         EngineSnapshot {
-            version: "2.2.0".to_string(),
+            version: "2.3.0".to_string(),
             theme: self.theme,
             theme_style,
             settings: self.settings.clone(),
@@ -1602,6 +1651,7 @@ impl GlassTvEngine {
             hidden_apps: self.hidden_apps(),
             apps: visible,
             widgets: self.widgets.clone(),
+            app_rules: self.app_rules.clone(),
             all_apps_count: self.apps.len(),
             last_action: self.last_action.clone(),
         }
@@ -2196,6 +2246,86 @@ mod android_jni {
             engine.set_corner_radius_scale(scale);
         }
     }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetHomeAssistantWebhook(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        url: JString,
+    ) {
+        let u = jstr_to_string(&mut env, &url);
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.set_home_assistant_webhook(&u);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetKidsCurfewHour(
+        _env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        hour: jint,
+    ) {
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.set_kids_curfew_hour(hour.clamp(17, 23) as u8);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeAddWidget(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        id: JString,
+        title: JString,
+        value: JString,
+        accent_hex: JString,
+    ) {
+        let wid = jstr_to_string(&mut env, &id);
+        let wtitle = jstr_to_string(&mut env, &title);
+        let wval = jstr_to_string(&mut env, &value);
+        let whex = jstr_to_string(&mut env, &accent_hex);
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.add_widget(&wid, &wtitle, &wval, &whex);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeRemoveWidget(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        id: JString,
+    ) {
+        let wid = jstr_to_string(&mut env, &id);
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.remove_widget(&wid);
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_glasstvos_launcher_NativeBridge_nativeSetAppRule(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        pkg: JString,
+        auto_night: jboolean,
+        warn_no_vpn: jboolean,
+        daily_limit_minutes: jint,
+    ) {
+        let p = jstr_to_string(&mut env, &pkg);
+        if let Some(engine) = unsafe { engine_mut(handle) } {
+            engine.set_app_rule(
+                &p,
+                AppRule {
+                    auto_night_mode: auto_night == JNI_TRUE,
+                    warn_no_vpn: warn_no_vpn == JNI_TRUE,
+                    daily_limit_minutes: if daily_limit_minutes > 0 { Some(daily_limit_minutes as u32) } else { None },
+                },
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2345,12 +2475,18 @@ mod tests {
         engine.set_corner_radius_scale(2.0); // clamps to 1.40
         assert!(!engine.toggle_setting("show_dock_tooltip"));
         assert!(!engine.toggle_setting("show_app_labels"));
+        assert!(!engine.toggle_setting("show_brand_header"));
+        assert!(!engine.toggle_setting("show_theme_badge"));
+        engine.set_home_assistant_webhook("http://homeassistant.local:8123/api/webhook/movie");
+        engine.set_kids_curfew_hour(22);
+        engine.add_widget("nas", "NAS", "92% Free", "#34D399");
+        engine.set_app_rule("com.netflix", AppRule { auto_night_mode: true, warn_no_vpn: true, daily_limit_minutes: Some(60) });
 
         let saved = engine.export_config_json();
         let mut restored = GlassTvEngine::new();
         restored.import_config_json(&saved).unwrap();
         let snap = restored.snapshot();
-        assert_eq!(snap.version, "2.2.0");
+        assert_eq!(snap.version, "2.3.0");
         assert_eq!(snap.settings.wallpaper_preset, "aurora_silk");
         assert_eq!(snap.settings.dock_icon_shape, "circle");
         assert_eq!(snap.settings.drawer_columns, 6);
@@ -2361,5 +2497,15 @@ mod tests {
         assert!((snap.settings.corner_radius_scale - 1.40).abs() < 0.001);
         assert!(!snap.settings.show_dock_tooltip);
         assert!(!snap.settings.show_app_labels);
+        assert!(!snap.settings.show_brand_header);
+        assert!(!snap.settings.show_theme_badge);
+        assert_eq!(snap.settings.home_assistant_webhook, "http://homeassistant.local:8123/api/webhook/movie");
+        assert_eq!(snap.settings.kids_curfew_hour, 22);
+        assert_eq!(snap.widgets.len(), 1);
+        assert_eq!(snap.widgets[0].title, "NAS");
+        assert!(snap.app_rules.get("com.netflix").unwrap().warn_no_vpn);
+
+        restored.remove_widget("nas");
+        assert!(restored.snapshot().widgets.is_empty());
     }
 }

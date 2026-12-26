@@ -173,7 +173,7 @@ class GlassDreamService : DreamService() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             if (clockStyle == "stacked_color") {
-                background = GlassUi.glassPanel(this@GlassDreamService, 0.50f, 0.24f, 26f, "#0D1322")
+                background = GlassUi.glassPanel(this@GlassDreamService, 0.50f, 0.24f, 26f, "#121418")
                 setPadding(GlassUi.u(this@GlassDreamService, 44), GlassUi.u(this@GlassDreamService, 24), GlassUi.u(this@GlassDreamService, 44), GlassUi.u(this@GlassDreamService, 24))
             } else {
                 setPadding(GlassUi.u(this@GlassDreamService, 28), GlassUi.u(this@GlassDreamService, 18), GlassUi.u(this@GlassDreamService, 28), GlassUi.u(this@GlassDreamService, 18))

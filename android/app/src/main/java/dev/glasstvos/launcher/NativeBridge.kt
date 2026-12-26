@@ -47,4 +47,9 @@ object NativeBridge {
     external fun nativeSetDrawerCardStyle(handle: Long, style: String)
     external fun nativeSetGlassOpacity(handle: Long, opacity: Float)
     external fun nativeSetCornerRadiusScale(handle: Long, scale: Float)
+    external fun nativeSetHomeAssistantWebhook(handle: Long, url: String)
+    external fun nativeSetKidsCurfewHour(handle: Long, hour: Int)
+    external fun nativeAddWidget(handle: Long, id: String, title: String, value: String, accentHex: String)
+    external fun nativeRemoveWidget(handle: Long, id: String)
+    external fun nativeSetAppRule(handle: Long, pkg: String, autoNight: Boolean, warnNoVpn: Boolean, dailyLimitMinutes: Int)
 }

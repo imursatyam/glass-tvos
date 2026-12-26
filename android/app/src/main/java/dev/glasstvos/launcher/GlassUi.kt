@@ -70,17 +70,17 @@ object GlassUi {
         else -> "Obsidian Wave"
     }
 
-    /** Multi-layer Liquid Glass panel with subtle top specular highlight rim. */
+    /** Multi-layer Liquid Glass panel with subtle neutral top specular highlight rim. */
     fun glassPanel(
         context: Context,
         fillAlpha: Float = 0.28f,
-        borderAlpha: Float = 0.28f,
+        borderAlpha: Float = 0.26f,
         radiusDp: Float = 20f,
-        tintHex: String = "#0B1222",
+        tintHex: String = "#121418",
         borderHex: String = "#FFFFFF",
-        strokeDp: Float = 1.1f
+        strokeDp: Float = 1.0f
     ): LayerDrawable {
-        val baseColor = parseColorSafe(tintHex, Color.parseColor("#0B1222"))
+        val baseColor = parseColorSafe(tintHex, Color.parseColor("#121418"))
         val edgeColor = parseColorSafe(borderHex, Color.WHITE)
         val r = u(context, radiusDp).toFloat()
 
@@ -99,10 +99,10 @@ object GlassUi {
         val rim = GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
             intArrayOf(
-                Color.argb((0.24f * 255).toInt(), 255, 255, 255),
-                Color.argb((0.06f * 255).toInt(), 255, 255, 255),
+                Color.argb((0.20f * 255).toInt(), 255, 255, 255),
+                Color.argb((0.05f * 255).toInt(), 255, 255, 255),
                 Color.TRANSPARENT,
-                Color.argb((0.05f * 255).toInt(), 255, 255, 255)
+                Color.argb((0.04f * 255).toInt(), 255, 255, 255)
             )
         ).apply {
             cornerRadius = r

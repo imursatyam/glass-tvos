@@ -62,7 +62,7 @@ class MemoryGaugeView(
         canvas.drawArc(oval, -90f, sweep, false, arcPaint)
 
         textPaint.textSize = size * 0.30f
-        textPaint.color = if (darkTrack) Color.parseColor("#0B1120") else Color.WHITE
+        textPaint.color = if (darkTrack) Color.parseColor("#111318") else Color.WHITE
         val fm = textPaint.fontMetrics
         val baseline = h / 2f - (fm.ascent + fm.descent) / 2f
         canvas.drawText("$usedPercent", w / 2f, baseline, textPaint)
